@@ -27,6 +27,50 @@ struct Session: Identifiable {
 
 // Confined to the main dispatch queue. No client descriptor enters the store.
 final class Store {
+    var approvalDelay: TimeInterval = 4
+    private var calls: [String: [String: DispatchWorkItem]] = [:]
+    private var waiting: [String: [String: String]] = [:]
+
+    private func cancel(_ key: String) {
+        calls.removeValue(forKey: key)?.values.forEach { $0.cancel() }
+        waiting[key] = nil
+    }
+
+    // Keep parallel tool calls distinct. An unrelated PostToolUse must not clear a question.
+    private func infer(_ e: Event) -> String? {
+        let key = e.key, tool = e.tool ?? "", call = e.call_id ?? tool
+        switch e.event {
+        case .tool_end, .tool_start:
+            if call.isEmpty { cancel(key); return nil }
+            calls[key]?.removeValue(forKey: call)?.cancel()
+            waiting[key]?[call] = nil
+            if e.event == .tool_start {
+                if tool == "ask_question" {
+                    waiting[key, default: [:]][call] = "等待回答问题"
+                } else if ["run_command", "write_file", "edit_file", "call_mcp_tool"].contains(tool) || tool.hasPrefix("browser_") || tool.hasPrefix("mcp_") {
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, var s = sessions[key], calls[key]?.removeValue(forKey: call) != nil else { return }
+                        waiting[key, default: [:]][call] = "疑似等待审批：" + tool
+                        let notify = s.status != .pending
+                        if notify { s.since = Date() }
+                        s.status = .pending
+                        s.summary = pendingText(key)
+                        sessions[key] = s
+                        changed(notify ? s : nil)
+                    }
+                    calls[key, default: [:]][call] = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + approvalDelay, execute: work)
+                }
+            }
+        default: cancel(key)
+        }
+        return pendingText(key)
+    }
+
+    private func pendingText(_ key: String) -> String? {
+        let values = waiting[key]?.values
+        return values?.contains("等待回答问题") == true ? "等待回答问题" : values?.first
+    }
     var timeout: TimeInterval = 1800 { didSet { scheduleExpiry() } }
     private var expiry: DispatchSourceTimer?
     var counts: [Int] {
@@ -70,7 +114,8 @@ final class Store {
         guard e.v == 1, !e.session_id.isEmpty, e.session_id.utf8.count <= 512 else { return }
         let old = sessions[e.key]
         if let last = old?.timestamp, let incoming = e.ts, last > incoming { return }
-        let status: Status
+        let inferred = e.agent == .antigravity ? infer(e) : nil
+        var status: Status
         switch e.event {
         case .session_end:
             if old?.unread == false { archive(e.key) }
@@ -80,6 +125,7 @@ final class Store {
         case .error: status = .error
         case .done: status = .done
         }
+        if inferred != nil { status = .pending }
         var s = old ?? Session(id: e.key, agent: e.agent, status: status, since: now, updated: now)
         if status != s.status { s.since = now }
         s.status = status
@@ -88,7 +134,7 @@ final class Store {
         if let cwd = e.workspace, !cwd.isEmpty { s.workspace = cwd }
         s.title = short(e.title) ?? s.title
         s.tool = short(e.tool)
-        s.summary = short(e.summary)
+        s.summary = short(inferred ?? e.summary)
         if let pid = e.pid, pid > 1 { s.pid = pid }
         s.host = e.host_app ?? s.host
         s.target = e.terminal_target ?? s.target
@@ -98,6 +144,7 @@ final class Store {
     }
 
     func archive(_ id: String) {
+        cancel(id)
         if sessions.removeValue(forKey: id) != nil { scheduleExpiry(); changed(nil) }
     }
 }

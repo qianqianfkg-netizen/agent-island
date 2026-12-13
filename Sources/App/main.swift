@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ note: Notification) {
         prefs.register(defaults: ["minutes": 30, "seconds": 4])
         store.timeout = Double(prefs.integer(forKey: "minutes")) * 60
+        store.approvalDelay = Double(prefs.integer(forKey: "seconds"))
         store.changed = { [weak self] notice in self?.refresh(notice) }
         do { server = try Server { [weak self] in self?.store.apply($0) } }
         catch { NSLog("Agent Island: %@", error.localizedDescription); NSApp.terminate(nil); return }
@@ -114,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let key = sender.representedObject as? String else { return }
         prefs.set(sender.tag, forKey: key)
         store.timeout = Double(prefs.integer(forKey: "minutes")) * 60
+        store.approvalDelay = Double(prefs.integer(forKey: "seconds"))
     }
 
     func refresh(_ notice: Session?) {

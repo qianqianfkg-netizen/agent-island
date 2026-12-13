@@ -39,4 +39,28 @@ func testCleanup() {
     check(store.counts, [0,0,0])
 }
 testCleanup()
+func testApproval() {
+    let s = Store()
+    s.approvalDelay = 0.01
+    func emit(_ event: Event.Kind, _ tool: String = "run_command", _ call: String = "1") {
+        var e = Event(agent: .antigravity, id: "a", event: event)
+        e.tool = tool; e.call_id = call
+        s.apply(e)
+    }
+    func advance() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    emit(.tool_start, "ask_question")
+    check(s.ordered.first?.summary, "等待回答问题")
+    emit(.tool_end)
+    check(s.ordered.first?.status, .running)
+    emit(.tool_start); emit(.tool_end, "read_file", "2"); advance()
+    check(s.ordered.first?.summary, "疑似等待审批：run_command")
+    emit(.working); check(s.ordered.first?.status, .running)
+    for end in [Event.Kind.tool_end, .working, .done] {
+        emit(.tool_start); emit(end); advance()
+        check(s.ordered.first?.status, end == .done ? .done : .running)
+    }
+    emit(.tool_start); s.archive("antigravity:a"); advance()
+    precondition(s.sessions.isEmpty)
+}
+testApproval()
 print("Store tests passed")

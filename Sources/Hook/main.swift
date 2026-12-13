@@ -1,13 +1,89 @@
 import Foundation
 import Shared
 
-// Connect before reading stdin: an absent island costs no parsing or process inspection.
+// Never wait for a decision or write to stdout. Drop partial, oversized or stalled input.
+func payload() -> [String: Any]? {
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 16384)
+    let deadline = DispatchTime.now() + .milliseconds(4)
+    var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    while data.count <= 1_048_576, DispatchTime.now() < deadline {
+        guard poll(&input, 1, 2) > 0 else { return nil }
+        let n = read(STDIN_FILENO, &buffer, buffer.count)
+        if n == 0 { return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] }
+        guard n > 0 else { return nil }
+        data.append(contentsOf: buffer.prefix(n))
+    }
+    return nil
+}
+
+func option(_ key: String) -> String? {
+    let args = CommandLine.arguments
+    guard let i = args.firstIndex(of: key), i + 1 < args.count else { return nil }
+    return args[i + 1]
+}
+
+func text(_ items: Any?...) -> String? {
+    for case let s as String in items where !s.isEmpty { return s }
+    return nil
+}
+
+func normalize(_ raw: [String: Any]) -> Event? {
+    guard let name = text(option("--event"), raw["hookEventName"], raw["hook_event_name"], raw["event"]),
+          let id = text(raw["conversationId"], raw["conversation_id"], raw["session_id"], raw["sessionId"], raw["thread_id"]), id.utf8.count <= 480 else { return nil }
+    let fallback = raw["conversationId"] != nil ? "antigravity" : raw["conversation_id"] != nil ? "cursor" : "claude"
+    guard let agent = Agent(rawValue: text(option("--agent"), raw["agent"]) ?? fallback),
+          !(agent == .claude && raw["cursor_version"] != nil) else { return nil }
+    let call = raw["toolCall"] as? [String: Any]
+    let args = (call?["args"] ?? raw["tool_input"] ?? raw["toolArgs"]) as? [String: Any]
+    let tool = text(call?["name"], raw["tool_name"], raw["toolName"], raw["tool"])
+    let error = text(raw["error"], (raw["error"] as? [String: Any])?["message"])
+    let kind: Event.Kind
+    switch name.lowercased() {
+    case "sessionstart": kind = .session_start
+    case "sessionend": kind = .session_end
+    case "userpromptsubmit", "usersubmittedprompt", "beforesubmitprompt", "beforeagent", "preinvocation", "postinvocation": kind = .working
+    case "pretooluse", "beforetool": kind = tool == "AskUserQuestion" ? .pending : .tool_start
+    case "posttooluse", "aftertool": kind = error == nil ? .tool_end : .error
+    case "permissionrequest": kind = .pending
+    case "notification":
+        guard let type = text(raw["notification_type"], raw["notificationType"]), ["permission_prompt", "ToolPermission", "elicitation_dialog"].contains(type) else { return nil }
+        kind = .pending
+    case "stopfailure", "posttoolusefailure", "erroroccurred": kind = .error
+    case "stop", "afteragent", "agentstop":
+        if error != nil || raw["terminationReason"] as? String == "ERROR" || raw["status"] as? String == "error" { kind = .error }
+        else if raw["terminationReason"] as? String == "USER_CANCELED" { kind = .session_end }
+        else { kind = raw["fullyIdle"] as? Bool == false ? .working : .done }
+    default:
+        guard let mapped = Event.Kind(rawValue: name) else { return nil }
+        kind = mapped
+    }
+    var e = Event(agent: agent, id: id, event: kind)
+    e.session_id = e.key
+    e.workspace = text(raw["cwd"], (raw["workspacePaths"] as? [String])?.first, (raw["workspace_roots"] as? [String])?.first, raw["workspace"]) ?? ""
+    e.tool = short(tool)
+    e.call_id = text(call?["id"], raw["tool_use_id"], raw["call_id"])
+    e.title = short(text(raw["title"], raw["_title"]))
+    let path = text(args?["Path"], args?["file_path"], args?["path"])
+    let command = text(args?["CommandLine"], args?["command"])?.split(whereSeparator: \.isWhitespace).first.map(String.init)
+    // Do not forward full commands, prompts, tool results or file contents.
+    e.summary = short(text(error, raw["summary"], args?["toolSummary"], path.map { ($0 as NSString).lastPathComponent }, command, args?["ToolName"]))
+    let parent = terminalInfo(from: getppid())
+    e.pid = (raw["pid"] as? Int32) ?? parent.pid ?? getppid()
+    let env = ProcessInfo.processInfo.environment
+    e.host_app = text(raw["host_app"], parent.host, env["__CFBundleIdentifier"], env["TERM_PROGRAM"])
+    if agent == .antigravity && !(text(raw["transcriptPath"]) ?? "").contains("antigravity-cli/") { e.host_app = "com.google.antigravity" }
+    if let pane = env["TMUX_PANE"], let server = env["TMUX"]?.split(separator: ",").first { e.terminal_target = "tmux:\(pane):\(server)" }
+    else if let pane = env["WEZTERM_PANE"] { e.terminal_target = "wezterm:\(pane):" + (env["WEZTERM_UNIX_SOCKET"] ?? "") }
+    else { e.terminal_target = text(raw["terminal_target"], env["ITERM_SESSION_ID"], env["TERM_SESSION_ID"]) }
+    return e
+}
+
 signal(SIGPIPE, SIG_IGN)
 let fd = socket(AF_UNIX, SOCK_STREAM, 0)
 guard fd >= 0, var address = unixAddress(socketPath), fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
       withSockaddr(&address, { connect(fd, $0, $1) }) == 0 else { exit(0) }
-if let event = try? JSONDecoder().decode(Event.self, from: FileHandle.standardInput.readDataToEndOfFile()),
-   var data = try? JSONEncoder().encode(event) {
+if let raw = payload(), let event = normalize(raw), var data = try? JSONEncoder().encode(event), data.count <= 16384 {
     data.append(10)
     writeAll(fd, data)
 }
