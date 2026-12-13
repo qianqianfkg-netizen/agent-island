@@ -27,6 +27,23 @@ struct Session: Identifiable {
 
 // Confined to the main dispatch queue. No client descriptor enters the store.
 final class Store {
+    var foreground = Set<String>()
+    private var dismissed: [String: Date] = [:]
+
+    func activate(_ names: Set<String>) {
+        foreground = names
+        for s in sessions.values where s.status == .done && isFront(s.host) { archive(s.id) }
+    }
+
+    private func isFront(_ host: String?) -> Bool {
+        guard let host else { return false }
+        return foreground.contains(host.lowercased())
+    }
+
+    func recover(_ e: Event, since: Date) {
+        guard sessions[e.key] == nil, dismissed[e.key] == nil, since.timeIntervalSinceNow > -timeout else { return }
+        apply(e, now: since)
+    }
     var approvalDelay: TimeInterval = 4
     private var calls: [String: [String: DispatchWorkItem]] = [:]
     private var waiting: [String: [String: String]] = [:]
@@ -125,6 +142,7 @@ final class Store {
         case .error: status = .error
         case .done: status = .done
         }
+        dismissed[e.key] = nil
         if inferred != nil { status = .pending }
         var s = old ?? Session(id: e.key, agent: e.agent, status: status, since: now, updated: now)
         if status != s.status { s.since = now }
@@ -138,6 +156,7 @@ final class Store {
         if let pid = e.pid, pid > 1 { s.pid = pid }
         s.host = e.host_app ?? s.host
         s.target = e.terminal_target ?? s.target
+        if status == .done && isFront(s.host) { archive(s.id); return }
         sessions[e.key] = s
         scheduleExpiry()
         changed(old?.status != status && status != .running ? s : nil)
@@ -145,6 +164,8 @@ final class Store {
 
     func archive(_ id: String) {
         cancel(id)
+        if dismissed.count >= 512 { dismissed = dismissed.filter { $0.value.timeIntervalSinceNow > -timeout } }
+        dismissed[id] = Date()
         if sessions.removeValue(forKey: id) != nil { scheduleExpiry(); changed(nil) }
     }
 }

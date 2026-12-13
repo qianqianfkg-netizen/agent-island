@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         def sample():
             print(subprocess.check_output(['ps','-o','%cpu,rss,time','-p',str(app.pid)], text=True))
         def send(agent, event, pid=None):
-            data = dict(v=1, agent=agent, session_id='test', event=event, workspace='/tmp/agent-island', pid=pid, summary={'pending':'等待回答问题','working':'整理测试结果','done':'构建成功'}.get(event))
+            data = dict(v=1, agent=agent, session_id='test', event=event, host_app='test.terminal', workspace='/tmp/agent-island', pid=pid, summary={'pending':'等待回答问题','working':'整理测试结果','done':'构建成功'}.get(event))
             with socket.socket(socket.AF_UNIX) as s:
                 s.connect(path)
                 s.sendall(json.dumps(data).encode() + b'\n')
@@ -30,8 +30,11 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         send('antigravity','pending'); send('claude','done')
         time.sleep(.4)
         snap(False,'true [1, 1, 1]','detail')
-        send('dsh','session_end'); send('antigravity','session_end'); send('claude','working'); send('claude','session_end')
-        time.sleep(.6)
+        send('dsh','session_end'); send('antigravity','session_end'); send('claude','session_end')
+        time.sleep(.3)
+        app.send_signal(signal.SIGHUP)
+        assert 'false [0, 0, 0]' in app.stdout.readline()
+        send('claude','done')
         snap(False,'false [0, 0, 0]',None)
         time.sleep(3)
         sample()

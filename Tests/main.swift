@@ -63,4 +63,79 @@ func testApproval() {
     precondition(s.sessions.isEmpty)
 }
 testApproval()
+func testFocus() {
+    let store = Store()
+    var alerts = [Status]()
+    store.changed = { if let s = $0 { alerts.append(s.status) } }
+    var done = Event(agent: .dsh, id: "1", event: .done)
+    done.host_app = "Terminal"
+    store.activate(["terminal"])
+    store.apply(done)
+    check(store.counts, [0,0,0]); check(alerts, [])
+    store.activate([])
+    store.apply(done); store.apply(done)
+    check(alerts, [.done]); check(store.counts, [0,0,1])
+    store.activate(["terminal"])
+    check(store.counts, [0,0,0])
+    store.recover(Event(agent: .dsh, id: "1", event: .working), since: Date())
+    check(store.counts, [0,0,0])
+}
+testFocus()
+
+func testSetup() throws {
+    precondition(home.hasPrefix("/tmp/island-check."))
+    let reg = Registry(root: home, resources: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+    let fm = FileManager.default
+    func write(_ file: URL, _ data: Data) throws {
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: file)
+    }
+    for agent in Agent.allCases {
+        let file = reg.config(agent)
+        check(reg.connected(agent), false)
+        precondition(!fm.fileExists(atPath: file.path))
+        let original = Data("{\"other\":1,\"hooks\":{\"Stop\":[{\"command\":\"keep\"}]}}\n".utf8)
+        if agent != .opencode { try write(file, original) }
+        if agent == .dsh {
+            _ = try reg.prepareDSH()
+            check(try Data(contentsOf: file), original)
+            check(try Data(contentsOf: URL(fileURLWithPath: file.path + ".bak-agent-island")), original)
+            continue
+        }
+        try reg.change(agent, remove: false)
+        let first = try Data(contentsOf: file)
+        try reg.change(agent, remove: false)
+        check(try Data(contentsOf: file), first)
+        precondition(reg.connected(agent), agent.rawValue)
+        if agent != .opencode {
+            check(try Data(contentsOf: URL(fileURLWithPath: file.path + ".bak-agent-island")), original)
+            precondition(String(decoding: first, as: UTF8.self).contains("keep"))
+        }
+        if agent == .antigravity {
+            var obj = try JSONSerialization.jsonObject(with: first) as! Registry.JSON
+            let group = obj["agent-island"] as! Registry.JSON
+            check(group.count, 6)
+            obj["later"] = true
+            try JSONSerialization.data(withJSONObject: obj).write(to: file)
+        }
+        try reg.change(agent, remove: true)
+        check(reg.connected(agent), false)
+        if agent == .opencode { precondition(!fm.fileExists(atPath: file.path)) }
+        else if agent == .antigravity {
+            let result = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! Registry.JSON
+            check(result["later"] as? Bool, true); precondition(result["agent-island"] == nil)
+        } else { check(try Data(contentsOf: file), original) }
+    }
+    let bad = Data("broken".utf8)
+    try write(reg.config(.codex), bad)
+    do { try reg.change(.codex, remove: false); fatalError("invalid JSON accepted") } catch {}
+    check(try Data(contentsOf: reg.config(.codex)), bad)
+    let formatter = DateFormatter(); formatter.dateFormat = "yyyy/MM/dd"
+    let today = formatter.string(from: Date())
+    try write(URL(fileURLWithPath: home + "/.codex/sessions/\(today)/rollout-\(UUID()).jsonl"), Data("{\"payload\":{\"type\":\"task_started\"}}\n".utf8))
+    try write(URL(fileURLWithPath: home + "/.claude/sessions/one.json"), Data("{\"sessionId\":\"test\",\"pid\":\(getpid()),\"status\":\"busy\"}".utf8))
+    try write(URL(fileURLWithPath: home + "/.gemini/antigravity/brain/one/.system_generated/logs/transcript.jsonl"), Data("{\"type\":\"USER_INPUT\"}\n".utf8))
+    check(Set(Recovery.snapshot(root: home, timeout: 1800).map { $0.0.agent }), [.claude, .codex, .antigravity])
+}
+try testSetup()
 print("Store tests passed")

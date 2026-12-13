@@ -2,6 +2,21 @@ import AppKit
 import SwiftUI
 import Shared
 
+let resourceRoot = Bundle.main.resourceURL ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+let setup = Registry(root: home, resources: resourceRoot)
+umask(0o077)
+let args = Array(CommandLine.arguments.dropFirst())
+if args.first == "--connect" || args.first == "--disconnect" {
+    guard args.count == 2, let agent = Agent(rawValue: args[1]) else { exit(64) }
+    do {
+        if agent == .dsh {
+            let path = try setup.prepareDSH()
+            print("DSH 配置已备份。请在桌面插件管理器中" + (args[0] == "--connect" ? "添加本地插件：\(path.path)" : "移除 dsh-agent-island"))
+        } else { try setup.change(agent, remove: args[0] == "--disconnect") }
+        exit(0)
+    } catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
+}
+
 final class IslandPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -18,6 +33,10 @@ final class ClickThroughHostingView: NSHostingView<IslandView> {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let store = Store()
+    let registry = setup
+    var seen = Set<String>()
+    var snapshot: DispatchWorkItem?
+    var discovered = Set<Agent>()
     let prefs = UserDefaults.standard
     var server: Server?
     var panel: IslandPanel?
@@ -37,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.image = NSImage(systemSymbolName: "capsule", accessibilityDescription: "Agent Island 设置")
         item.menu = NSMenu()
         item.menu?.delegate = self
+        if getenv("ISLAND_TEST") == nil { watchDesktop() }
         if CommandLine.arguments.contains("--measure"), getenv("ISLAND_TEST") != nil { measureIdle() }
         NotificationCenter.default.addObserver(self, selector: #selector(layout), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         #if DEBUG
@@ -63,12 +83,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     #if DEBUG
     var signals: [DispatchSourceSignal] = []
     func enableSnapshots() {
-        for sig in [SIGUSR1, SIGUSR2] {
+        for sig in [SIGUSR1, SIGUSR2, SIGHUP] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
             source.setEventHandler { [weak self] in
                 guard let self else { return }
                 if sig == SIGUSR1 { hover(!hovered) }
+                if sig == SIGHUP { store.activate(["test.terminal"]) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     print("panel", self.panel?.isVisible == true, self.store.counts, self.panel?.frame ?? .zero)
                     fflush(stdout)
@@ -84,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        management(menu)
+        menu.addItem(.separator())
         func add(_ title: String, _ action: Selector, _ key: String, _ checked: Bool) {
             let row = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             row.target = self; row.representedObject = key; row.state = checked ? .on : .off
@@ -137,10 +160,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if inside { store.pruneDead() }
         else { preview?.cancel(); preview = nil }
         layout()
-    }
-
-    func select(_ s: Session) {
-        if s.unread { store.archive(s.id) }
     }
 
     @objc func layout() {
