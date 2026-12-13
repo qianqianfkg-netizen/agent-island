@@ -71,7 +71,7 @@ final class Store {
                         let notify = s.status != .pending
                         if notify { s.since = Date() }
                         s.status = .pending
-                        s.summary = pendingText(key)
+                        s.summary = short(pendingText(key))
                         sessions[key] = s
                         changed(notify ? s : nil)
                     }
@@ -135,7 +135,7 @@ final class Store {
         var status: Status
         switch e.event {
         case .session_end:
-            if old?.unread == false { archive(e.key) }
+            if old?.unread != true { archive(e.key) }
             return
         case .session_start, .working, .tool_start, .tool_end: status = .running
         case .pending: status = .pending
@@ -164,7 +164,7 @@ final class Store {
 
     func archive(_ id: String) {
         cancel(id)
-        if dismissed.count >= 512 { dismissed = dismissed.filter { $0.value.timeIntervalSinceNow > -timeout } }
+        if dismissed.count >= 512, let oldest = dismissed.min(by: { $0.value < $1.value }) { dismissed[oldest.key] = nil }
         dismissed[id] = Date()
         if sessions.removeValue(forKey: id) != nil { scheduleExpiry(); changed(nil) }
     }

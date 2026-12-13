@@ -34,7 +34,7 @@ export function apply(ctx) {
       const record = { v: 1, agent: 'dsh', session_id: `dsh:${id}`, event,
         workspace: session.header?.cwd || undefined, pid: process.pid, host_app: host,
         terminal_target: target, ts: Date.now(), tool: typeof tool === 'string' ? tool.slice(0, 80) : undefined,
-        summary: typeof summary === 'string' ? summary.split(/[\r\n]/, 1)[0].slice(0, 80) : undefined }
+        summary: event === 'error' ? '执行出错，请在 Harness 查看' : summary }
       queueMicrotask(() => send(record))
     } catch { /* Observation must not alter the turn. */ }
   }

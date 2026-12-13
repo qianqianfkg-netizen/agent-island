@@ -28,6 +28,8 @@ with socket.socket(socket.AF_UNIX) as server:
     for name, kind in [('SessionStart','session_start'),('PreInvocation','working'),('PreToolUse','tool_start'),('PostToolUse','tool_end'),('PostInvocation','working'),('Stop','done')]:
         receive(data,kind,'--agent','antigravity','--event',name)
     receive(dict(data,terminationReason='ERROR'), 'error','--event','Stop')
+    receive(dict(data,error='API_TOKEN=SECRET'), 'error','--event','Stop')
+    receive(dict(data,toolCall=dict(name='run_command',args={'CommandLine':'API_TOKEN=SECRET npm test'})), 'tool_start')
     for agent,name,kind in [('cursor','sessionStart','session_start'),('copilot','Notification','pending'),('codex','Stop','done'),('claude','PermissionRequest','pending'),('gemini','BeforeTool','tool_start'),('opencode','sessionEnd','session_end')]:
         receive(dict(session_id='1',hook_event_name=name,notification_type='permission_prompt'),kind,'--agent',agent)
     show('connected', [receive(data,'tool_start') for _ in range(50)])

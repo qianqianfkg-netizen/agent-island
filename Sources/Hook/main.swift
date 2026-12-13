@@ -66,10 +66,13 @@ func normalize(_ raw: [String: Any]) -> Event? {
     e.title = short(text(raw["title"], raw["_title"]))
     let path = text(args?["Path"], args?["file_path"], args?["path"])
     let command = text(args?["CommandLine"], args?["command"])?.split(whereSeparator: \.isWhitespace).first.map(String.init)
-    // Do not forward full commands, prompts, tool results or file contents.
-    e.summary = short(text(error, raw["summary"], args?["toolSummary"], path.map { ($0 as NSString).lastPathComponent }, command, args?["ToolName"]))
-    let parent = terminalInfo(from: getppid())
-    e.pid = (raw["pid"] as? Int32) ?? parent.pid ?? getppid()
+    // Only known executable names: even the first token may be a secret assignment.
+    let safe = ["git", "make", "swift", "xcodebuild", "npm", "pnpm", "cargo", "go", "pytest", "node", "python3"]
+    let executable = command.flatMap { safe.contains($0) ? $0 : nil }
+    e.summary = kind == .error ? "执行出错，请在原应用查看" : short(text(path.map { ($0 as NSString).lastPathComponent }, executable, args?["ToolName"]))
+    let origin = option("--parent").flatMap(Int32.init) ?? getppid()
+    let parent = terminalInfo(from: origin)
+    e.pid = (raw["pid"] as? Int32) ?? parent.pid ?? origin
     let env = ProcessInfo.processInfo.environment
     e.host_app = text(raw["host_app"], parent.host, env["__CFBundleIdentifier"], env["TERM_PROGRAM"])
     if agent == .antigravity && !(text(raw["transcriptPath"]) ?? "").contains("antigravity-cli/") { e.host_app = "com.google.antigravity" }

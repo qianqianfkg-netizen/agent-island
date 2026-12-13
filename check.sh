@@ -8,6 +8,6 @@ swiftc -package-name island -module-name Shared -emit-library -emit-module -emit
 swiftc -package-name island -I "$tmp" -L "$tmp" -lShared Sources/App/Store.swift Sources/App/Recovery.swift Sources/App/Registry.swift Tests/main.swift -o "$tmp/tests"
 "$tmp/tests"
 swift build -c release -q ${SWIFTPM_FLAGS:-}
-bin=$(swift build -c release --show-bin-path)
+bin=$(swift build -c release --show-bin-path ${SWIFTPM_FLAGS:-})
 NOTCH_ISLAND_SOCKET="$tmp/hook.sock" /usr/bin/python3 Tests/hook.py "$bin/notch-island-hook"
 NOTCH_ISLAND_SOCKET="$tmp/dsh.sock" node Tests/dsh.mjs

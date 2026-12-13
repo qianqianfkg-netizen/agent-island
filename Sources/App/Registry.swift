@@ -82,7 +82,11 @@ struct Registry {
     private func pluginBytes() throws -> Data { try Data(contentsOf: extensions.appendingPathComponent("opencode/notch-island.js")) }
     private func handler(_ a: Agent, _ event: String) -> JSON {
         let bin = "\"$HOME/.notch-island/bin/notch-island-hook\""
-        let cmd = "[ -x \(bin) ] && exec \(bin) --agent \(a.rawValue) --event \(event) || exit 0"
+        // A shell builtin skips even dyld startup on a cleanly stopped island.
+        // Preserve the payload before the shell redirects asynchronous commands' stdin.
+        // Do not retain the host's stdout/stderr pipes while the helper reads it.
+        let cmd = "if [ -S \"$HOME/.notch-island/run/island.sock\" ] && [ -x \(bin) ]; then " +
+            "{ \(bin) --agent \(a.rawValue) --event \(event) --parent \"$PPID\" <&3 3<&- >/dev/null 2>&1 & } 3<&0; fi; exit 0"
         if a == .cursor { return ["command": cmd] }
         if a == .copilot { return ["type":"command", "bash":cmd, "timeoutSec":1] }
         var h: JSON = ["type":"command", "command":cmd]
@@ -110,16 +114,40 @@ struct Registry {
             for event in a.events {
                 guard var groups = (hooks[event] ?? [JSON]()) as? [JSON] else { throw SetupError("事件格式不兼容：" + event) }
                 let ours = handler(a, event)
-                groups.removeAll { NSDictionary(dictionary: $0).isEqual(to: ours) }
+                if remove {
+                    let nested = (ours["hooks"] as? [JSON])?.first ?? ours
+                    let field = a == .copilot ? "bash" : "command"
+                    guard let command = nested[field] as? String else { throw SetupError("找不到已登记的命令") }
+                    groups = groups.compactMap { group in
+                        if group[field] as? String == command { return nil }
+                        guard var children = group["hooks"] as? [JSON] else { return group }
+                        let original = children.count
+                        children.removeAll { $0[field] as? String == command }
+                        guard children.count != original else { return group }
+                        if children.isEmpty { return nil }
+                        var kept = group
+                        kept["hooks"] = children
+                        return kept
+                    }
+                } else { groups.removeAll { NSDictionary(dictionary: $0).isEqual(to: ours) } }
                 if !remove { groups.append(ours) }
                 hooks[event] = groups.isEmpty ? nil : groups
             }
             json["hooks"] = hooks
         }
-        return try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) + Data([10])
+        let encoded = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) + Data([10])
+        let text = String(decoding: encoded, as: UTF8.self)
+        if remove && text.contains("notch-island-hook") && text.contains("--agent " + a.rawValue) {
+            throw SetupError("仍有手动改动的探针，请核对配置后重试")
+        }
+        return encoded
     }
 
     private func read(_ file: URL) throws -> Data? {
+        let parent = file.deletingLastPathComponent().standardizedFileURL
+        let base = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
+        let resolved = parent.resolvingSymlinksInPath().path
+        guard resolved.hasPrefix(base + "/") else { throw SetupError("配置目录不在用户目录中：" + file.path) }
         var info = stat()
         if lstat(file.path, &info) != 0 {
             if errno == ENOENT { return nil }
@@ -178,6 +206,9 @@ struct Registry {
         }
         if connected(a) { return }
         guard previous == nil else { throw SetupError("已接入的配置有改动，请先断开再重新接入") }
+        if let existing, String(decoding: existing, as: UTF8.self).contains("notch-island-hook") {
+            throw SetupError("检测到已有 Notch Island 探针，请先使用原安装工具断开，避免重复上报")
+        }
         if a == .opencode && existing != nil { throw SetupError("同名插件已存在，未覆盖") }
         let output = try a == .opencode ? pluginBytes() : merge(existing, agent: a, remove: false)
         for dir in [file, marker] { try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }

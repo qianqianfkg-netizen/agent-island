@@ -1,11 +1,40 @@
 import AppKit
 import SwiftUI
+import ServiceManagement
 import Shared
 
 let resourceRoot = Bundle.main.resourceURL ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let setup = Registry(root: home, resources: resourceRoot)
 umask(0o077)
 let args = Array(CommandLine.arguments.dropFirst())
+if args == ["--check-dsh"] {
+    if setup.connected(.dsh) {
+        fputs("请先执行 ./install.sh disconnect dsh 备份，并在 DSH 插件管理器中移除 dsh-agent-island。\n", stderr)
+        exit(1)
+    }
+    exit(0)
+}
+if args.first == "--login" {
+    guard args.count == 2, ["on", "off"].contains(args[1]) else { exit(64) }
+    do { try setLogin(args[1] == "on"); exit(0) }
+    catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
+}
+if args == ["--stop"] {
+    for other in NSRunningApplication.runningApplications(withBundleIdentifier: "local.agent-island")
+        where other.processIdentifier != getpid() && other.bundleURL?.resolvingSymlinksInPath() == Bundle.main.bundleURL.resolvingSymlinksInPath() {
+        let exited = DispatchSemaphore(value: 0)
+        let source = DispatchSource.makeProcessSource(identifier: other.processIdentifier, eventMask: .exit, queue: .global())
+        source.setEventHandler { exited.signal() }
+        source.resume()
+        defer { source.cancel() }
+        if !other.isTerminated {
+            guard other.terminate(), exited.wait(timeout: .now() + 4) == .success else {
+                fputs("请手动退出 Agent Island 后重试。\n", stderr); exit(1)
+            }
+        }
+    }
+    exit(0)
+}
 if args.first == "--connect" || args.first == "--disconnect" {
     guard args.count == 2, let agent = Agent(rawValue: args[1]) else { exit(64) }
     do {
@@ -45,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var hide: DispatchWorkItem?
     var item: NSStatusItem!
 
+    func applicationWillTerminate(_ notification: Notification) { server?.stop() }
+
     func applicationDidFinishLaunching(_ note: Notification) {
         prefs.register(defaults: ["minutes": 30, "seconds": 4])
         store.timeout = Double(prefs.integer(forKey: "minutes")) * 60
@@ -56,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.image = NSImage(systemSymbolName: "capsule", accessibilityDescription: "Agent Island 设置")
         item.menu = NSMenu()
         item.menu?.delegate = self
-        if getenv("ISLAND_TEST") == nil { watchDesktop() }
+        if getenv("ISLAND_TEST") == nil || args == ["--measure"] { watchDesktop() }
         if CommandLine.arguments.contains("--measure"), getenv("ISLAND_TEST") != nil { measureIdle() }
         NotificationCenter.default.addObserver(self, selector: #selector(layout), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         #if DEBUG
@@ -66,14 +97,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // Opt-in release smoke test. No sampling is scheduled in normal operation.
     func measureIdle() {
-        for delay in [2, 8, 12] {
+        for delay in [2, 5, 8, 12] {
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) {
                 var info = rusage_info_v2()
                 let result = withUnsafeMutablePointer(to: &info) { p in
                     p.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V2, $0) }
                 }
                 guard result == 0 else { exit(1) }
-                print(delay, info.ri_phys_footprint, info.ri_resident_size, info.ri_user_time + info.ri_system_time, self.panel != nil)
+                let cpu = Double(clock()) / Double(CLOCKS_PER_SEC)
+                print(delay, info.ri_phys_footprint, info.ri_resident_size, cpu, self.panel != nil, self.store.counts)
                 fflush(stdout)
                 if delay == 12 { NSApp.terminate(nil) }
             }
@@ -106,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         management(menu)
+        add("登录时启动", #selector(toggleLogin), "login", SMAppService.mainApp.status == .enabled)
         menu.addItem(.separator())
         func add(_ title: String, _ action: Selector, _ key: String, _ checked: Bool) {
             let row = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
@@ -133,6 +166,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggle(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
         prefs.set(!prefs.bool(forKey: key), forKey: key)
+    }
+    @objc func toggleLogin(_ sender: NSMenuItem) {
+        do { try setLogin(sender.state != .on) }
+        catch { NSAlert(error: error).runModal() }
     }
     @objc func setTime(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }

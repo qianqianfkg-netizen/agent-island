@@ -2,12 +2,15 @@ import Foundation
 import Shared
 
 final class Server {
+    private let path: String
+    private var inode: ino_t = 0
     private var listener: DispatchSourceRead?
     private var clients: [Int32: DispatchSourceRead] = [:]
     private let receive: (Event) -> Void
 
     init(path: String = socketPath, receive: @escaping (Event) -> Void) throws {
         self.receive = receive
+        self.path = path
         guard var addr = unixAddress(path) else { throw POSIXError(.ENAMETOOLONG) }
         let dir = (path as NSString).deletingLastPathComponent
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -32,7 +35,9 @@ final class Server {
             close(lock); close(fd); throw error
         }
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
-        source.setCancelHandler { close(fd); unlink(path); close(lock) }
+        var info = stat()
+        if lstat(path, &info) == 0 { inode = info.st_ino }
+        source.setCancelHandler { close(fd); close(lock) }
         source.setEventHandler { [weak self] in
             guard let self else { return }
             for _ in 0..<32 {
@@ -70,5 +75,13 @@ final class Server {
         source.resume()
     }
 
-    deinit { listener?.cancel(); clients.values.forEach { $0.cancel() } }
+    func stop() {
+        guard listener != nil else { return }
+        var info = stat()
+        if lstat(path, &info) == 0, info.st_ino == inode, info.st_mode & S_IFMT == S_IFSOCK { unlink(path) }
+        listener?.cancel(); listener = nil
+        clients.values.forEach { $0.cancel() }
+    }
+
+    deinit { stop() }
 }

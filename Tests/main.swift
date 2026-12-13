@@ -111,6 +111,16 @@ func testSetup() throws {
             check(try Data(contentsOf: URL(fileURLWithPath: file.path + ".bak-agent-island")), original)
             precondition(String(decoding: first, as: UTF8.self).contains("keep"))
         }
+        if agent == .claude {
+            var obj = try JSONSerialization.jsonObject(with: first) as! Registry.JSON
+            var hooks = obj["hooks"] as! [String: [Registry.JSON]]
+            var group = hooks["SessionStart"]![0]
+            var items = group["hooks"] as! [Registry.JSON]
+            items[0]["timeout"] = 7
+            items.append(["command":"keep-this-too"])
+            group["hooks"] = items; hooks["SessionStart"] = [group]; obj["hooks"] = hooks
+            try JSONSerialization.data(withJSONObject: obj).write(to: file)
+        }
         if agent == .antigravity {
             var obj = try JSONSerialization.jsonObject(with: first) as! Registry.JSON
             let group = obj["agent-island"] as! Registry.JSON
@@ -121,6 +131,10 @@ func testSetup() throws {
         try reg.change(agent, remove: true)
         check(reg.connected(agent), false)
         if agent == .opencode { precondition(!fm.fileExists(atPath: file.path)) }
+        else if agent == .claude {
+            let json = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            precondition(json.contains("keep-this-too") && !json.contains("notch-island-hook"))
+        }
         else if agent == .antigravity {
             let result = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! Registry.JSON
             check(result["later"] as? Bool, true); precondition(result["agent-island"] == nil)
