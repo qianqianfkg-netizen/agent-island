@@ -1,0 +1,108 @@
+import AppKit
+import SwiftUI
+import Shared
+
+extension Agent {
+    var name: String {
+        switch self {
+        case .dsh: "DeepSeek Harness"
+        case .antigravity: "Antigravity"
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .gemini: "Gemini CLI"
+        case .cursor: "Cursor"
+        case .copilot: "GitHub Copilot CLI"
+        case .opencode: "OpenCode"
+        }
+    }
+}
+
+extension Status {
+    var label: String {
+        switch self { case .running: "运行中"; case .pending: "待处理"; case .error: "出错"; case .done: "已完成" }
+    }
+    var color: Color {
+        switch self {
+        case .running: Color(red: 0.35, green: 0.72, blue: 1)
+        case .pending: Color(red: 1, green: 0.76, blue: 0.29)
+        case .error: Color(red: 1, green: 0.42, blue: 0.41)
+        case .done: Color(red: 0.34, green: 0.88, blue: 0.62)
+        }
+    }
+    var symbol: String {
+        switch self { case .running: "play.fill"; case .pending: "pause.fill"; case .error: "exclamationmark"; case .done: "checkmark" }
+    }
+}
+
+struct IslandView: View {
+    let rows: [Session]
+    let counts: [Int]
+    let notch: CGFloat
+    let bar: CGFloat
+    let expanded: Bool
+    let select: (Session) -> Void
+    let close: (Session) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                meter(.running, counts[0]).frame(width: notch > 0 ? 76 : 38)
+                if notch > 0 { Color.clear.frame(width: notch) }
+                meter(rows.contains { $0.status == .error } ? .error : .pending, counts[1])
+                meter(.done, counts[2])
+            }.frame(height: bar)
+            if expanded {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { row in
+                            line(row).frame(height: 58)
+                        }
+                    }.padding(.horizontal, 12)
+                }.padding(.bottom, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .foregroundStyle(.white).background(.black)
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: notch > 0 ? 0 : 14, bottomLeadingRadius: expanded ? 21 : 14,
+                                          bottomTrailingRadius: expanded ? 21 : 14, topTrailingRadius: notch > 0 ? 0 : 14))
+        .environment(\.colorScheme, .dark)
+    }
+
+    func meter(_ state: Status, _ n: Int) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: state.symbol).font(.system(size: 9, weight: .heavy)).foregroundStyle(state.color)
+            Text(String(n)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+        }.frame(width: 38).opacity(n == 0 ? 0.56 : 1)
+            .accessibilityElement(children: .ignore).accessibilityLabel("\(state.label) \(n)")
+    }
+
+    func line(_ s: Session) -> some View {
+        let project = s.title ?? (s.workspace as NSString).lastPathComponent
+        let detail = [s.tool, s.summary].compactMap { $0 }.joined(separator: " · ")
+        return HStack(spacing: 4) {
+            Button { select(s) } label: {
+                HStack(spacing: 11) {
+                    Group {
+                        if let logo = agentLogo(s.agent.rawValue) { Image(nsImage: logo).resizable().scaledToFit() }
+                        else { Image(systemName: s.agent == .dsh ? "terminal" : s.agent == .antigravity ? "mountain.2" : "chevron.left.forwardslash.chevron.right").font(.system(size: 18)) }
+                    }.frame(width: 22, height: 22).foregroundStyle(.white.opacity(0.9))
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 7) {
+                            Text(project.isEmpty ? s.agent.name : project).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
+                            if !project.isEmpty { Text(s.agent.name).font(.system(size: 11)).foregroundStyle(.white.opacity(0.69)) }
+                        }
+                        Text(detail.isEmpty ? s.status.label : detail).font(.system(size: 12)).foregroundStyle(.white.opacity(0.75)).truncationMode(.middle)
+                    }.lineLimit(1)
+                    Spacer(minLength: 2)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(s.status.label).foregroundStyle(s.status.color)
+                        Text(s.since, style: .timer).monospacedDigit().fixedSize().frame(width: 68, alignment: .trailing).foregroundStyle(.white.opacity(0.67))
+                    }.font(.system(size: 11, weight: .medium))
+                }.padding(.leading, 8).frame(height: 54).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("切回 \(s.host ?? s.agent.name)")
+            Button { close(s) } label: {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .medium)).frame(width: 28, height: 32).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(.white.opacity(0.72)).help(s.unread ? "标为已读" : "关闭此条")
+        }
+    }
+}

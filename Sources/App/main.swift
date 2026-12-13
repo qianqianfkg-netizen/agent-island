@@ -1,10 +1,202 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Shared
 
-let store = Store()
-let server = try Server { event in
-    store.apply(event)
-    print(store.ordered.map { $0.id + "=" + $0.status.rawValue })
-    fflush(stdout)
+final class IslandPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
-dispatchMain()
+
+final class ClickThroughHostingView: NSHostingView<IslandView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    var hover: (Bool) -> Void = { _ in }
+    override func mouseEntered(with event: NSEvent) { hover(true) }
+    override func mouseExited(with event: NSEvent) { hover(false) }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let store = Store()
+    let prefs = UserDefaults.standard
+    var server: Server?
+    var panel: IslandPanel?
+    var hovered = false
+    var preview: DispatchWorkItem?
+    var hide: DispatchWorkItem?
+    var item: NSStatusItem!
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        prefs.register(defaults: ["minutes": 30, "seconds": 4])
+        store.timeout = Double(prefs.integer(forKey: "minutes")) * 60
+        store.changed = { [weak self] notice in self?.refresh(notice) }
+        do { server = try Server { [weak self] in self?.store.apply($0) } }
+        catch { NSLog("Agent Island: %@", error.localizedDescription); NSApp.terminate(nil); return }
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "capsule", accessibilityDescription: "Agent Island 设置")
+        item.menu = NSMenu()
+        item.menu?.delegate = self
+        if CommandLine.arguments.contains("--measure"), getenv("ISLAND_TEST") != nil { measureIdle() }
+        NotificationCenter.default.addObserver(self, selector: #selector(layout), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        #if DEBUG
+        if getenv("ISLAND_TEST") != nil { enableSnapshots() }
+        #endif
+    }
+
+    // Opt-in release smoke test. No sampling is scheduled in normal operation.
+    func measureIdle() {
+        for delay in [2, 8, 12] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) {
+                var info = rusage_info_v2()
+                let result = withUnsafeMutablePointer(to: &info) { p in
+                    p.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V2, $0) }
+                }
+                guard result == 0 else { exit(1) }
+                print(delay, info.ri_phys_footprint, info.ri_resident_size, info.ri_user_time + info.ri_system_time, self.panel != nil)
+                fflush(stdout)
+                if delay == 12 { NSApp.terminate(nil) }
+            }
+        }
+    }
+
+    #if DEBUG
+    var signals: [DispatchSourceSignal] = []
+    func enableSnapshots() {
+        for sig in [SIGUSR1, SIGUSR2] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in
+                guard let self else { return }
+                if sig == SIGUSR1 { hover(!hovered) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    print("panel", self.panel?.isVisible == true, self.store.counts, self.panel?.frame ?? .zero)
+                    fflush(stdout)
+                    guard let host = self.panel?.contentView, let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: home + "/snapshot.png"))
+                }
+            }
+            signals.append(source); source.resume()
+        }
+    }
+    #endif
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func add(_ title: String, _ action: Selector, _ key: String, _ checked: Bool) {
+            let row = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            row.target = self; row.representedObject = key; row.state = checked ? .on : .off
+        }
+        add("全部静音", #selector(toggle), "muted", prefs.bool(forKey: "muted"))
+        for status in [Status.pending, .error, .done] {
+            let key = "silent." + status.rawValue
+            add(status.label + "提示音", #selector(toggle), key, !prefs.bool(forKey: key))
+        }
+        menu.addItem(.separator())
+        for (title, key, options) in [("静默归档（分钟）", "minutes", [10,30,60,120]), ("疑似审批（秒）", "seconds", [2,4,8,15])] {
+            let sub = NSMenu()
+            menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = sub
+            for value in options {
+                let row = sub.addItem(withTitle: String(value), action: #selector(setTime), keyEquivalent: "")
+                row.target = self; row.representedObject = key; row.tag = value
+                row.state = prefs.integer(forKey: key) == value ? .on : .off
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "退出 Agent Island", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc func toggle(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        prefs.set(!prefs.bool(forKey: key), forKey: key)
+    }
+    @objc func setTime(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        prefs.set(sender.tag, forKey: key)
+        store.timeout = Double(prefs.integer(forKey: "minutes")) * 60
+    }
+
+    func refresh(_ notice: Session?) {
+        if let s = notice {
+            if !prefs.bool(forKey: "muted"), !prefs.bool(forKey: "silent." + s.status.rawValue), getenv("ISLAND_TEST") == nil {
+                NSSound(named: s.status == .pending ? "Funk" : s.status == .error ? "Basso" : "Glass")?.play()
+            }
+            preview?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.preview = nil; self?.layout() }
+            preview = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        }
+        layout()
+    }
+
+    func hover(_ inside: Bool) {
+        guard hovered != inside else { return }
+        hovered = inside
+        if inside { store.pruneDead() }
+        else { preview?.cancel(); preview = nil }
+        layout()
+    }
+
+    func select(_ s: Session) {
+        if s.unread { store.archive(s.id) }
+    }
+
+    @objc func layout() {
+        hide?.cancel(); hide = nil
+        guard !store.sessions.isEmpty, let screen = NSScreen.screens.first else {
+            guard let panel else { return }
+            preview?.cancel(); preview = nil; hovered = false
+            panel.ignoresMouseEvents = true
+            panel.animator().alphaValue = 0
+            let work = DispatchWorkItem { [weak self] in
+                self?.panel?.orderOut(nil); self?.panel = nil; self?.hide = nil
+            }
+            hide = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+            return
+        }
+        let open = hovered || preview != nil
+        let frame = screen.frame
+        var notch: CGFloat = 0
+        if let l = screen.auxiliaryTopLeftArea, let r = screen.auxiliaryTopRightArea {
+            notch = max(0, frame.width - l.width - r.width)
+        }
+        let bar = max(26, screen.safeAreaInsets.top)
+        let width = open ? max(432, notch + 176) : (notch > 0 ? notch + 168 : 138)
+        let height = bar + (open ? CGFloat(min(store.sessions.count, 6) * 58 + 10) : 0)
+        let rect = NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height)
+        let view = IslandView(rows: store.ordered, counts: store.counts, notch: notch, bar: bar, expanded: open,
+                              select: { [weak self] in self?.select($0) }, close: { [weak self] in self?.store.archive($0.id) })
+        if let panel, let host = panel.contentView as? ClickThroughHostingView {
+            panel.ignoresMouseEvents = false
+            panel.animator().alphaValue = 1
+            host.rootView = view
+            if panel.frame != rect {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.animator().setFrame(rect, display: true)
+                }
+            }
+        } else {
+            let p = IslandPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.hidesOnDeactivate = false
+            p.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+            p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            let host = ClickThroughHostingView(rootView: view)
+            host.sizingOptions = []
+            host.hover = { [weak self] in self?.hover($0) }
+            host.addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited], owner: host, userInfo: nil))
+            p.contentView = host; p.setFrame(rect, display: true)
+            panel = p; p.orderFrontRegardless()
+        }
+    }
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.accessory)
+    app.run()
+}

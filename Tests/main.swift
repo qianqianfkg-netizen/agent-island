@@ -21,4 +21,22 @@ func check<T: Equatable>(_ a: T, _ b: T, line: Int = #line) {
         precondition(s.ordered.isEmpty)
     }
 testStates()
+func testCleanup() {
+    let store = Store()
+    let start = Date()
+    for (i, event) in [Event.Kind.done, .pending, .working, .error, .tool_start].enumerated() {
+        var e = Event(agent: .dsh, id: String(i), event: event)
+        e.pid = i == 2 ? 2147483647 : getpid()
+        store.apply(e, now: start.addingTimeInterval(Double(i)))
+    }
+    check(store.counts, [2,2,1])
+    check(store.ordered.map(\.status), [.pending, .error, .running, .running, .done])
+    store.pruneDead()
+    check(store.counts, [1,2,1])
+    store.expire(now: start.addingTimeInterval(1900))
+    check(store.counts, [0,1,1])
+    for id in store.sessions.keys { store.archive(id) }
+    check(store.counts, [0,0,0])
+}
+testCleanup()
 print("Store tests passed")

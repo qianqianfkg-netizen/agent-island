@@ -27,6 +27,37 @@ struct Session: Identifiable {
 
 // Confined to the main dispatch queue. No client descriptor enters the store.
 final class Store {
+    var timeout: TimeInterval = 1800 { didSet { scheduleExpiry() } }
+    private var expiry: DispatchSourceTimer?
+    var counts: [Int] {
+        sessions.values.reduce(into: [0, 0, 0]) { counts, item in
+            counts[item.status == .running ? 0 : item.status == .done ? 2 : 1] += 1
+        }
+    }
+
+    private func scheduleExpiry() {
+        expiry?.cancel()
+        expiry = nil
+        guard let first = sessions.values.filter({ !$0.unread }).map(\.updated).min() else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(wallDeadline: .now() + max(0, timeout + first.timeIntervalSinceNow))
+        timer.setEventHandler { [weak self] in self?.expire() }
+        expiry = timer
+        timer.resume()
+    }
+
+    func expire(now: Date = Date()) {
+        for s in sessions.values where !s.unread && now.timeIntervalSince(s.updated) >= timeout { archive(s.id) }
+        scheduleExpiry()
+    }
+
+    func pruneDead() {
+        for s in sessions.values where !s.unread {
+            if let pid = s.pid, kill(pid, 0) != 0, errno == ESRCH { archive(s.id) }
+        }
+    }
+
+    deinit { expiry?.cancel() }
     private(set) var sessions: [String: Session] = [:]
     var changed: (Session?) -> Void = { _ in }
     var ordered: [Session] {
@@ -62,10 +93,11 @@ final class Store {
         s.host = e.host_app ?? s.host
         s.target = e.terminal_target ?? s.target
         sessions[e.key] = s
+        scheduleExpiry()
         changed(old?.status != status && status != .running ? s : nil)
     }
 
     func archive(_ id: String) {
-        if sessions.removeValue(forKey: id) != nil { changed(nil) }
+        if sessions.removeValue(forKey: id) != nil { scheduleExpiry(); changed(nil) }
     }
 }
