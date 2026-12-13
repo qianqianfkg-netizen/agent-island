@@ -54,6 +54,14 @@ func testApproval() {
     check(s.ordered.first?.status, .running)
     emit(.tool_start); emit(.tool_end, "read_file", "2"); advance()
     check(s.ordered.first?.summary, "疑似等待审批：run_command")
+    check(s.ordered.first?.tool, nil)
+    for event in [Event.Kind.tool_start, .tool_end] {
+        emit(event, "read_file", "3")
+        check(s.ordered.first?.status, .pending)
+        check(s.ordered.first?.tool, nil)
+        check(s.ordered.first?.summary, "疑似等待审批：run_command")
+    }
+    emit(.tool_end); check(s.ordered.first?.tool, "run_command")
     emit(.working); check(s.ordered.first?.status, .running)
     for end in [Event.Kind.tool_end, .working, .done] {
         emit(.tool_start); emit(end); advance()
@@ -68,6 +76,7 @@ func testFocus() {
     var alerts = [Status]()
     store.changed = { if let s = $0 { alerts.append(s.status) } }
     var done = Event(agent: .dsh, id: "1", event: .done)
+    done.ts = 1
     done.host_app = "Terminal"
     store.activate(["terminal"])
     store.apply(done)
@@ -75,12 +84,68 @@ func testFocus() {
     store.activate([])
     store.apply(done); store.apply(done)
     check(alerts, [.done]); check(store.counts, [0,0,1])
+    let clicked = store.ordered[0]
+    let apps = ["com.deepseek.dsh", "com.apple.Terminal"]
+    func match(_ host: String) -> String? {
+        var s = clicked; s.host = host
+        return s.destination(in: apps, aliases: { $0 == apps[1] ? ["terminal"] : [] }, bundleID: { $0 })
+    }
+    check(match("Terminal"), apps[1]); check(match("unknown"), apps[0])
+    var next = Event(agent: .dsh, id: "1", event: .working)
+    next.ts = 2
+    store.apply(next); store.apply(done) // stale completion must not replace the next turn
+    store.archiveOpened(clicked)
+    check(store.counts, [1,0,0])
+    done.ts = 3
+    store.apply(done); store.archiveOpened(clicked)
+    var late = Event(agent: .dsh, id: "1", event: .tool_end)
+    late.ts = done.ts
+    store.apply(late)
+    check(store.counts, [0,0,1])
+    store.archiveOpened(store.ordered[0])
+    store.apply(late)
+    check(store.counts, [0,0,0])
+    late.ts = 2
+    store.apply(late)
+    check(store.counts, [0,0,0])
+    store.apply(done)
     store.activate(["terminal"])
+    store.apply(done); store.apply(late)
     check(store.counts, [0,0,0])
     store.recover(Event(agent: .dsh, id: "1", event: .working), since: Date())
     check(store.counts, [0,0,0])
 }
 testFocus()
+
+func testSocketPressure() {
+    var pair = [Int32](repeating: -1, count: 2)
+    check(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+    let writer = pair[0], reader = pair[1]
+    defer { close(writer); close(reader) }
+    check(fcntl(writer, F_SETFL, O_NONBLOCK), 0)
+    let chunk = [UInt8](repeating: 0, count: 4096)
+    while write(writer, chunk, chunk.count) > 0 {}
+    check(errno, EAGAIN)
+    let start = DispatchTime.now().uptimeNanoseconds
+    writeAll(writer, Data([1]))
+    let elapsed = DispatchTime.now().uptimeNanoseconds - start
+    precondition(elapsed >= 30_000_000 && elapsed < 500_000_000)
+    let drained = DispatchSemaphore(value: 0)
+    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) {
+        var buf = [UInt8](repeating: 0, count: 4096)
+        var last: UInt8 = 0
+        while true {
+            let n = read(reader, &buf, buf.count)
+            if n <= 0 { break }
+            last = buf[n-1]
+        }
+        check(last, 2); drained.signal()
+    }
+    writeAll(writer, Data([2]))
+    check(shutdown(writer, SHUT_WR), 0)
+    check(drained.wait(timeout: .now() + 1), .success)
+}
+testSocketPressure()
 
 func testSetup() throws {
     precondition(home.hasPrefix("/tmp/island-check."))
@@ -107,6 +172,12 @@ func testSetup() throws {
         try reg.change(agent, remove: false)
         check(try Data(contentsOf: file), first)
         precondition(reg.connected(agent), agent.rawValue)
+        if agent == .copilot {
+            let obj = try JSONSerialization.jsonObject(with: first) as! Registry.JSON
+            let hooks = obj["hooks"] as! [String: [Registry.JSON]]
+            check(hooks["Notification"]?.count, nil)
+            precondition((hooks["notification"]?.first?["bash"] as? String)?.contains("--event notification ") == true)
+        }
         if agent != .opencode {
             check(try Data(contentsOf: URL(fileURLWithPath: file.path + ".bak-agent-island")), original)
             precondition(String(decoding: first, as: UTF8.self).contains("keep"))
@@ -147,9 +218,32 @@ func testSetup() throws {
     let formatter = DateFormatter(); formatter.dateFormat = "yyyy/MM/dd"
     let today = formatter.string(from: Date())
     try write(URL(fileURLWithPath: home + "/.codex/sessions/\(today)/rollout-\(UUID()).jsonl"), Data("{\"payload\":{\"type\":\"task_started\"}}\n".utf8))
-    try write(URL(fileURLWithPath: home + "/.claude/sessions/one.json"), Data("{\"sessionId\":\"test\",\"pid\":\(getpid()),\"status\":\"busy\"}".utf8))
-    try write(URL(fileURLWithPath: home + "/.gemini/antigravity/brain/one/.system_generated/logs/transcript.jsonl"), Data("{\"type\":\"USER_INPUT\"}\n".utf8))
-    check(Set(Recovery.snapshot(root: home, timeout: 1800).map { $0.0.agent }), [.claude, .codex, .antigravity])
+    let claude = home + "/.claude/sessions/", brain = home + "/.gemini/antigravity/brain/"
+    let transcript = "/.system_generated/logs/transcript.jsonl"
+    let active = Data("{\"type\":\"USER_INPUT\"}\n".utf8)
+    for i in 0..<260 {
+        let file = claude + "old-\(i).json", dir = brain + "old-\(i)"
+        try write(URL(fileURLWithPath: file), Data("{}".utf8))
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        for path in [file, dir] {
+            try fm.setAttributes([.modificationDate: Date().addingTimeInterval(i < 130 ? -3600 : -600)], ofItemAtPath: path)
+        }
+    }
+    try write(URL(fileURLWithPath: claude + "z.json"), Data("{\"sessionId\":\"test\",\"pid\":\(getpid()),\"status\":\"busy\"}".utf8))
+    try write(URL(fileURLWithPath: brain + "z" + transcript), active)
+    try write(URL(fileURLWithPath: home + "/.gemini/antigravity-ide/brain/ide" + transcript), active)
+    let desktop = "com.google.antigravity", ide = "com.google.antigravity-ide"
+    func snapshot(_ hosts: [String: Int32]) -> [Event] {
+        Recovery.snapshot(root: home, timeout: 1800, hosts: hosts).map { $0.0 }
+    }
+    check(Set(snapshot([:]).map(\.agent)), [.claude, .codex])
+    check(snapshot([desktop: Int32.max]).count, 2)
+    for (host, id) in [(desktop, "z"), (ide, "ide")] {
+        let events = snapshot([host: getpid()])
+        check(events.count, 3)
+        let recovered = events.first { $0.agent == .antigravity }
+        check(recovered?.session_id, id); check(recovered?.host_app, host); check(recovered?.pid, getpid())
+    }
 }
 try testSetup()
 print("Store tests passed")

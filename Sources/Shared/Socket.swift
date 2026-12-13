@@ -22,13 +22,29 @@ package func withSockaddr<T>(_ addr: inout sockaddr_un, _ body: (UnsafePointer<s
     }
 }
 
+// A signal or a short poll timeout must not restart the caller's time budget.
+package func waitForFD(_ fd: Int32, _ events: Int32, until deadline: DispatchTime) -> Bool {
+    var item = pollfd(fd: fd, events: Int16(events), revents: 0)
+    while true {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now < deadline.uptimeNanoseconds else { return false }
+        let ms = (deadline.uptimeNanoseconds - now + 999_999) / 1_000_000
+        let result = poll(&item, 1, Int32(ms))
+        if result > 0 { return Int32(item.revents) & (events | POLLHUP) != 0 }
+        if result < 0 && errno != EINTR { return false }
+    }
+}
+
 package func writeAll(_ fd: Int32, _ data: Data) {
+    let deadline = DispatchTime.now() + .milliseconds(50)
     data.withUnsafeBytes { raw in
         var offset = 0
-        while offset < raw.count {
+        while offset < raw.count, DispatchTime.now() < deadline {
             let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
-            if n <= 0 { return }
-            offset += n
+            if n > 0 { offset += n; continue }
+            if n < 0 && errno == EINTR { continue }
+            guard n < 0, errno == EAGAIN || errno == EWOULDBLOCK,
+                  waitForFD(fd, POLLOUT, until: deadline) else { return }
         }
     }
 }

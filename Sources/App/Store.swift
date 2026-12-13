@@ -23,12 +23,17 @@ struct Session: Identifiable {
     var host: String?
     var target: String?
     var unread: Bool { status == .done || status == .error }
+
+    func destination<App>(in apps: [App], aliases: (App) -> Set<String>, bundleID: (App) -> String?) -> App? {
+        if let host = host?.lowercased(), let exact = apps.first(where: { aliases($0).contains(host) }) { return exact }
+        return apps.first { agent.bundleIDs.contains(bundleID($0) ?? "") }
+    }
 }
 
 // Confined to the main dispatch queue. No client descriptor enters the store.
 final class Store {
     var foreground = Set<String>()
-    private var dismissed: [String: Date] = [:]
+    private var dismissed: [String: (date: Date, timestamp: Int64?)] = [:]
 
     func activate(_ names: Set<String>) {
         foreground = names
@@ -71,6 +76,7 @@ final class Store {
                         let notify = s.status != .pending
                         if notify { s.since = Date() }
                         s.status = .pending
+                        s.tool = nil
                         s.summary = short(pendingText(key))
                         sessions[key] = s
                         changed(notify ? s : nil)
@@ -130,12 +136,16 @@ final class Store {
     func apply(_ e: Event, now: Date = Date()) {
         guard e.v == 1, !e.session_id.isEmpty, e.session_id.utf8.count <= 512 else { return }
         let old = sessions[e.key]
-        if let last = old?.timestamp, let incoming = e.ts, last > incoming { return }
+        if let last = old?.timestamp ?? dismissed[e.key]?.timestamp, let incoming = e.ts {
+            if last > incoming { return }
+            // Independent native probes can share a millisecond. A terminal event wins that tie.
+            if last == incoming, e.event == .tool_end, old == nil || old?.unread == true { return }
+        }
         let inferred = e.agent == .antigravity ? infer(e) : nil
         var status: Status
         switch e.event {
         case .session_end:
-            if old?.unread != true { archive(e.key) }
+            if old?.unread != true { archive(e.key, timestamp: e.ts) }
             return
         case .session_start, .working, .tool_start, .tool_end: status = .running
         case .pending: status = .pending
@@ -151,21 +161,27 @@ final class Store {
         s.timestamp = e.ts ?? s.timestamp
         if let cwd = e.workspace, !cwd.isEmpty { s.workspace = cwd }
         s.title = short(e.title) ?? s.title
-        s.tool = short(e.tool)
+        s.tool = inferred == nil ? short(e.tool) : nil
         s.summary = short(inferred ?? e.summary)
         if let pid = e.pid, pid > 1 { s.pid = pid }
         s.host = e.host_app ?? s.host
         s.target = e.terminal_target ?? s.target
-        if status == .done && isFront(s.host) { archive(s.id); return }
+        if status == .done && isFront(s.host) { archive(s.id, timestamp: s.timestamp); return }
         sessions[e.key] = s
         scheduleExpiry()
         changed(old?.status != status && status != .running ? s : nil)
     }
 
-    func archive(_ id: String) {
+    func archiveOpened(_ opened: Session) {
+        guard opened.unread, let current = sessions[opened.id], current.status == opened.status,
+              current.updated == opened.updated, current.timestamp == opened.timestamp else { return }
+        archive(opened.id)
+    }
+
+    func archive(_ id: String, timestamp: Int64? = nil) {
         cancel(id)
-        if dismissed.count >= 512, let oldest = dismissed.min(by: { $0.value < $1.value }) { dismissed[oldest.key] = nil }
-        dismissed[id] = Date()
+        if dismissed.count >= 512, let oldest = dismissed.min(by: { $0.value.date < $1.value.date }) { dismissed[oldest.key] = nil }
+        dismissed[id] = (Date(), timestamp ?? sessions[id]?.timestamp)
         if sessions.removeValue(forKey: id) != nil { scheduleExpiry(); changed(nil) }
     }
 }

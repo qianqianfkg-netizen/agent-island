@@ -34,27 +34,44 @@ extension AppDelegate {
         }
     }
 
+    private func activeHosts() -> [String: Int32] {
+        NSWorkspace.shared.runningApplications.reduce(into: [:]) { map, app in
+            if let id = app.bundleIdentifier, Agent.antigravity.bundleIDs.contains(id), !app.isTerminated {
+                map[id] = app.processIdentifier
+            }
+        }
+    }
+
     func requestSnapshot() {
         snapshot?.cancel()
-        let timeout = store.timeout
         let work = DispatchWorkItem { [weak self] in
-            let events = Recovery.snapshot(root: home, timeout: timeout)
-            DispatchQueue.main.async { for (e, date) in events { self?.store.recover(e, since: date) } }
+            guard let self else { return }
+            let timeout = store.timeout, hosts = activeHosts()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let events = Recovery.snapshot(root: home, timeout: timeout, hosts: hosts)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let live = activeHosts()
+                    for (e, date) in events {
+                        if e.agent == .antigravity, live[e.host_app ?? ""] != e.pid { continue }
+                        store.recover(e, since: date)
+                    }
+                }
+            }
         }
         snapshot = work
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
     }
 
     func select(_ s: Session) {
         let apps = NSWorkspace.shared.runningApplications
-        let app = apps.first { app in
-            if let host = s.host { return aliases(app).contains(host.lowercased()) }
-            return s.agent.bundleIDs.contains(app.bundleIdentifier ?? "")
-        }
+        let app = s.destination(in: apps, aliases: aliases, bundleID: \.bundleIdentifier)
         let parts = (s.target ?? "").split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
         if parts.count == 3 {
             let pane = parts[1], socket = parts[2]
             let p = Process()
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
             if parts[0] == "tmux", pane.first == "%", Int(pane.dropFirst()) != nil, socket.hasPrefix("/") {
                 let paths = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", home + "/.homebrew/bin/tmux"]
                 if let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) {
@@ -68,7 +85,23 @@ extension AppDelegate {
             }
             if p.executableURL != nil { try? p.run() }
         }
-        if app?.activate(options: []) == true, s.unread { store.archive(s.id) }
         hover(false)
+        guard let app else { return }
+        let workspace = NSWorkspace.shared
+        let previous = workspace.frontmostApplication
+        let sent = app.activate(options: [.activateIgnoringOtherApps])
+        // macOS 14 ignores the option; a sent request need not actually switch focus.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(sent ? 200 : 0)) { [weak self] in
+            if app.isActive { self?.store.archiveOpened(s); return }
+            guard !app.isTerminated, workspace.frontmostApplication == previous, let url = app.bundleURL else { return }
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            workspace.openApplication(at: url, configuration: config) { [weak self] opened, error in
+                guard let opened, error == nil else { return }
+                DispatchQueue.main.async {
+                    if opened.isActive { self?.store.archiveOpened(s) }
+                }
+            }
+        }
     }
 }

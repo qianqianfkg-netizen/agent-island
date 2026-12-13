@@ -3,19 +3,34 @@
 ## 数据流与边界
 
 - 基于 [notch-island 6217ed2](https://github.com/MANISH007700/notch-island/tree/6217ed2)，保留 AppKit 非激活 Panel、SwiftUI、进程祖先识别、WezTerm/tmux 定位方案、图标与 MIT 声明。去掉额度采集、状态栏命令改写、审批回传、快捷键、全局鼠标监听、定期进程/日志扫描与动画循环。上游无 SwiftPM 清单，原版 `@State` 在本机 CLT 缺少 SwiftUIMacros，因此使用按事件更新的视图快照。
-- SwiftPM 构建 `NotchIsland` 和 `notch-island-hook`；应用包随附两个 JS 集成。不依赖第三方服务。监听 `~/.notch-island/run/island.sock`（0600），附带实例锁。DispatchSource 非阻塞收取，单行 16 KiB，最多 128 条并发连接，短连接 1 秒到期。无服务端写回。监控是尽力投递，不排队重放。请勿向不可信进程共享当前用户权限。
+- SwiftPM 构建 `NotchIsland` 和 `notch-island-hook`；应用包随附两个 JS 集成。不依赖第三方服务。监听 `~/.notch-island/run/island.sock`（0600），附带实例锁。DispatchSource 非阻塞收取，单行 16 KiB，最多 128 条并发连接，短连接 1 秒到期。无服务端写回、落盘重放或失败重试。请勿向不可信进程共享当前用户权限。
 - 单行 NDJSON v1：`agent` + `session_id` 去重，`event` 必需；`workspace/title/tool/summary/pid/host_app/terminal_target/ts` 按可得信息提供。`ts` 为毫秒；扩展 `call_id` 关联并行工具。拒绝未知版本和空 ID。仅用工具名称、文件名或少量安全命令名，不传完整命令、提示词、回答、工具结果、原始报错。目录、工具名、文件名仍可能包含敏感信息。状态仅驻内存。
 - `session_start/working/tool_start/tool_end` → 运行；`pending/error/done` → 待确认、报错、完成未读。`session_end` 只保留未读。后台完成、进入待处理或出错才触发预览；切回宿主清掉该应用全部完成条目，不清错误。未知宿主无法静默，前台识别精度为应用而非标签页。普通终端只激活应用；WezTerm/tmux 根据继承的分屏标识尝试定位。
 - 主屏固定 `NSScreen.screens.first`；有刘海时两侧留空。仅展开时显示动态时长。静默归档对运行或待处理使用最近截止点的单次任务，默认 30 分钟。悬停才对运行和待处理条目做 `kill(pid,0)`，未读保留。五类受控工具按调用 ID 推断，默认 4 秒，读写慢时可能误报；没有 ID 时降级按工具名关联，同名并发无法精确区分。`ask_question` 立即待回答，`PostInvocation` 只结束本次调用，`Stop` 才判定完成。
-- 工作区通知负责发现、焦点和启动/首次切入后 3 秒防抖的有限扫描。Claude 需近期 busy/running 元数据和活 PID；Codex 仅今天/昨天目录；Antigravity 仅 brain 下的 transcript。后两者按最近 64 KiB 的已知活动标记保守推断，非完整历史索引。目录限量、版本差异、缺少活动标记、无事件或长期静默均可能漏记或误记。
+- 点击优先匹配宿主别名，失败后匹配 Agent 的 bundle ID。macOS 14 起 `activateIgnoringOtherApps` 已弃用且无效；激活请求被拒绝或 200 ms 后仍未切换且用户没切到其他应用时，尝试 `NSWorkspace.openApplication`。回调仅归档点击时的同一条未读，不能清除新一轮。tmux/WezTerm 不继承输出管道。
+- 启动/首次切入后 3 秒防抖，在主线程取活跃应用 PID，后台扫描。Claude 会话文件、Antigravity 桌面与 IDE 各自 brain 子目录先按修改时间过滤，再各取最新 128 项。Claude 需 busy/running 和活 PID；Antigravity 在扫描前和回填时核对宿主及 PID，补录绑定该 PID。Codex 仅今天/昨天目录。后两种 Agent 只看日志末尾 64 KiB；目录时间未随深层日志更新、缺少标记或长期静默仍可能漏记。
 
 ## 探针与配置
 
 - [Antigravity 官方规范](https://antigravity.google/docs/hooks.md)：全局 `~/.gemini/config/hooks.json` 顶层新增 `agent-island`；`SessionStart/PreInvocation/PostInvocation/PreToolUse/PostToolUse/Stop`。实际字段是 `conversationId/workspacePaths/hookEventName/toolCall`，不是 Claude 的 snake_case。命令使用 shell 内建快速检查、异步子进程和显式 stdin 转交，关闭输出管道；原生 Hook 先连接再读 stdin，非阻塞写，不能发送时丢弃。宿主启动 shell 及其输入/输出契约不受本应用控制；未在真实宿主证明空 stdout 的兼容性，特别是 PreToolUse。绝不返回 allow/deny。
-- DSH：参照 [ai-terminal-pet](https://github.com/jjjjjjjjnnjnn/ai-terminal-pet/tree/main/packages/dsh-ai-terminal-pet) 的 `insert` 与 `apply(ctx)`，按本机 0.3.0-rc.1 的事件契约实现。`session/event` 观察 turn/step/tool，`session/created` 与 `session/disposed` 处理会话，另观察 `agent/error`、`agent/inbox/claimed`。两个 waterfall 监听器将 `next()` 结果原样返回。JS 仅使用内置模块，微任务发起连接，不等待响应；4 ms 超时为事件循环尽力执行，不是硬实时。Desktop 不直接管理 profile，接入时先备份再交插件管理器；依赖记录表示已接入，不证明插件已启用。
+- 原生探针先连 Socket；不存在或拒连即退出，异步建连和写入各限 50 ms，stdin 总预算 150 ms、上限 1 MiB。`PostToolUse`、`AfterTool`、`PostToolUseFailure` 的工具错误只记 `tool_end`；`StopFailure`、`errorOccurred` 和明确失败的停止事件才记整轮错误。Antigravity 优先保留已知宿主，缺失时按路径区分 IDE/桌面，CLI 不猜桌面。
+- 原生时间戳在读 stdin 前采集，最近 512 条归档保留时间戳；迟到的旧事件不能复活卡片，同毫秒 `tool_end` 也不覆盖终态。独立进程的启动顺序仍可能受系统调度影响。
+- DSH：参照 [ai-terminal-pet](https://github.com/jjjjjjjjnnjnn/ai-terminal-pet/tree/main/packages/dsh-ai-terminal-pet) 的 `insert` 与 `apply(ctx)`。两个 waterfall 监听器原样返回 `next()`。单调毫秒时间戳，UTF-8 含换行最多 8192 字节；内存最多等待 64 条，超限丢最旧，逐条异步发送，Socket `unref`，400 ms 空闲超时并非硬实时。`tool/result` 失败不影响后续完成；`agent/error` 保留失败标记至下一轮或会话结束，`turn/end` 的 error、max-tokens、blocked 也报错。仅 Electron 或桌面 bundle ID 判为桌面，profile 名不作依据。接入仍由插件管理器确认。
+- [Copilot 官方事件表及输入示例](https://docs.github.com/en/copilot/reference/hooks-reference#notification-hook) 区分配置键 `notification` 和输入 `hook_event_name: "Notification"`，因此注册保持小写；两种入口均有断言。
 - Claude、Codex、Gemini CLI、Cursor、[Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference) 使用对应 JSON 格式；OpenCode 在自己的 JS 运行时异步启动 Swift CLI。使用默认用户目录和 desktop profile，不读取自定义配置覆盖。接入按 Agent 独立执行，失败不回滚先前成功项；可单独断开。拒绝不兼容 JSON、同名冲突或不安全目标。收据保存在 `~/.notch-island/install`。恢复备份使用内容哈希，后续改动优先保留。备份和用户偏好不会被自动抹掉。
 
-## 2026-12-13 验收
+## 2026-12-13 P1/P2 隔离回归
+
+临时源码副本、独立 HOME、Swift 缓存和 Unix Socket，未运行真实桌面 Agent。以下均为模拟事件，不代表厂商实际发出所有事件；`PostToolUseFailure` 和 `errorOccurred` 验证的是输入映射，没有扩大默认注册范围。
+
+1. `./check.sh`：Swift 断言覆盖宿主别名优先、bundle 兜底、旧回调不误归档、并行审批文案、Socket 写满后恢复及超时。Claude 与桌面 brain 各放入 130 个过期和 130 个次新条目，仍找到最新活跃项；空宿主及失效 PID 不补录，IDE 与桌面分开匹配。
+2. 原生探针：64 KiB `write_file` 分片间隔 25 ms，中间另起进程先送 `Stop`，后到的 `tool_end` 仍带较早时间戳。超过 1 MiB 或 stdin 停滞时丢弃；缺失和残留 Socket 均在 stdin 保持打开时退出。未强制注入内核 `EINTR`、`EINPROGRESS`。
+3. DSH：真实 Unix Socket 验证同毫秒工具失败 → 正常完成、整轮失败与清理、CLI 的 desktop profile、中文 8192/8193 字节边界及 70 条突发保留最新 64 条；可控连接验证超时推进和卸载清理。
+4. `sh Tests/install.sh` → `./install.sh build`：暂存安装、升级、接入、断开、卸载恢复和发布包签名校验。未启用登录项、安装真实插件、替换用户应用或测试真实回跳、跨屏与提示音。
+
+最终三条命令按序通过。macOS 27.2.1 arm64、Swift 6.4.2 CLT、Node 24.21.0：Hook 本次首调 74.380 ms；失联 100 次 P50/P95/最大 3.904/5.656/5.898 ms（23 次超过 5 ms），连接 50 次 4.369/6.075/6.375 ms（18 次超过 5 ms）。计时含进程创建，不满足逐次 5 ms 硬上限。DSH 失联同步回调约 0.007 ms，不含异步投递。本轮未复测内存或空闲 CPU。
+
+## 同日上一轮基线（非本轮重测）
 
 环境：macOS 27.2.1 arm64、Swift 6.4.2 CLT、Node 24.21.0。默认 `swift build` 成功。CLT 缺少 XCTest，使用 `./check.sh` 的独立 Swift 断言，不依赖 Xcode。所有宿主输入均为测试事件，未接入用户真实 Agent。计时是本机样本，不是延迟承诺。
 

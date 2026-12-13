@@ -14,22 +14,70 @@ def show(label, values):
     values.sort()
     print(label,'ms p50/p95/max:',*(round(values[i],3) for i in [len(values)//2, int(len(values)*.95)-1,-1]),'above 5ms:',sum(x>5 for x in values))
 show('disconnected', [run(data) for _ in range(100)])
+def open_input():
+    return subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+def disconnected():
+    # Do not close stdin: a probe that reads before connecting would wait 150 ms.
+    with open_input() as proc:
+        assert proc.wait(timeout=0.1) == 0
+        assert not proc.stdout.read() and not proc.stderr.read()
+
+disconnected()
 with socket.socket(socket.AF_UNIX) as server:
     server.bind(path); server.listen(); server.settimeout(1)
-    def receive(payload, expected, *args):
+    def receive(payload, expected, *args, **fields):
         duration = run(payload, *args)
         with server.accept()[0] as c:
             line = c.makefile('rb').read()
             assert line.endswith(b'\n') and line.count(b'\n') == 1 and b'SECRET' not in line
             e = json.loads(line)
             assert e['event'] == expected and e['v'] == 1 and e['pid'] > 1, e
+            for key, value in fields.items(): assert e.get(key) == value, e
             if e['agent']=='antigravity': assert e['session_id']=='antigravity:abc' and e['workspace']=='/tmp/a'
         return duration
     for name, kind in [('SessionStart','session_start'),('PreInvocation','working'),('PreToolUse','tool_start'),('PostToolUse','tool_end'),('PostInvocation','working'),('Stop','done')]:
         receive(data,kind,'--agent','antigravity','--event',name)
     receive(dict(data,terminationReason='ERROR'), 'error','--event','Stop')
     receive(dict(data,error='API_TOKEN=SECRET'), 'error','--event','Stop')
+    for name in ['PostToolUse', 'AfterTool', 'PostToolUseFailure']:
+        receive(dict(data,error={'message':'SECRET'}), 'tool_end','--event',name,summary='工具执行失败')
+    receive(data, 'tool_end', '--event', 'PostToolUseFailure', summary='工具执行失败')
+    for name in ['StopFailure', 'errorOccurred']:
+        receive(data,'error','--event',name)
+    receive(dict(data,status='error'),'error','--event','AfterAgent')
+    receive(dict(data,error={'code':1}),'error','--event','agentStop')
+    receive(dict(data,error=None),'done','--event','Stop')
+    ide = 'com.google.antigravity-ide'
+    receive(dict(data,host_app=ide),'tool_start',host_app=ide)
+    for key in ['__CFBundleIdentifier','TERM_PROGRAM']: os.environ.pop(key,None)
+    # Stop ancestor discovery at launchd, but retain a real session PID.
+    isolated = dict(data,pid=os.getpid())
+    for folder, host in [('antigravity-ide',ide),('antigravity','com.google.antigravity'),('antigravity-cli',None)]:
+        receive(dict(isolated,transcriptPath='/tmp/'+folder+'/brain/x'),'tool_start','--parent','1',host_app=host)
+    os.environ['__CFBundleIdentifier'] = 'com.apple.Terminal'
+    receive(isolated,'tool_start','--parent','1',host_app='com.apple.Terminal')
+    receive(dict(sessionId='cli',hook_event_name='Notification',notification_type='elicitation_dialog'),
+            'pending','--agent','copilot','--event','notification')
     receive(dict(data,toolCall=dict(name='run_command',args={'CommandLine':'API_TOKEN=SECRET npm test'})), 'tool_start')
     for agent,name,kind in [('cursor','sessionStart','session_start'),('copilot','Notification','pending'),('codex','Stop','done'),('claude','PermissionRequest','pending'),('gemini','BeforeTool','tool_start'),('opencode','sessionEnd','session_end')]:
         receive(dict(session_id='1',hook_event_name=name,notification_type='permission_prompt'),kind,'--agent',agent)
     show('connected', [receive(data,'tool_start') for _ in range(50)])
+    payload = json.dumps(dict(data,hookEventName='PostToolUse',error='SECRET',toolCall=dict(name='write_file',args={'content':'SECRET'+'a'*65536}))).encode()
+    with open_input() as proc, server.accept()[0] as client:
+        proc.stdin.write(payload[:100]); proc.stdin.flush()
+        time.sleep(0.025)  # Fragment arrives well after the old 4 ms deadline.
+        run(data,'--event','Stop')
+        with server.accept()[0] as other:
+            stop = json.load(other.makefile('rb'))
+            assert stop['event'] == 'done'
+        assert proc.communicate(payload[100:], timeout=2) == (b'', b'') and proc.returncode == 0
+        line = client.makefile('rb').read()
+        late = json.loads(line)
+        assert b'SECRET' not in line and late['tool'] == 'write_file'
+        assert late['event'] == 'tool_end' and late['ts'] < stop['ts']
+    with open_input() as proc, server.accept()[0] as client:
+        assert proc.wait(timeout=1) == 0 and client.recv(1) == b''
+    run(dict(data,content='x'*1048576))
+    with server.accept()[0] as client: assert client.recv(1) == b''
+disconnected()  # stale socket: ECONNREFUSED instead of ENOENT

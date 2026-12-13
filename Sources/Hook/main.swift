@@ -5,11 +5,10 @@ import Shared
 func payload() -> [String: Any]? {
     var data = Data()
     var buffer = [UInt8](repeating: 0, count: 16384)
-    let deadline = DispatchTime.now() + .milliseconds(4)
-    var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-    while data.count <= 1_048_576, DispatchTime.now() < deadline {
-        guard poll(&input, 1, 2) > 0 else { return nil }
+    let deadline = DispatchTime.now() + .milliseconds(150)
+    while data.count <= 1_048_576, waitForFD(STDIN_FILENO, POLLIN, until: deadline) {
         let n = read(STDIN_FILENO, &buffer, buffer.count)
+        if n < 0 && errno == EINTR { continue }
         if n == 0 { return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] }
         guard n > 0 else { return nil }
         data.append(contentsOf: buffer.prefix(n))
@@ -28,7 +27,7 @@ func text(_ items: Any?...) -> String? {
     return nil
 }
 
-func normalize(_ raw: [String: Any]) -> Event? {
+func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     guard let name = text(option("--event"), raw["hookEventName"], raw["hook_event_name"], raw["event"]),
           let id = text(raw["conversationId"], raw["conversation_id"], raw["session_id"], raw["sessionId"], raw["thread_id"]), id.utf8.count <= 480 else { return nil }
     let fallback = raw["conversationId"] != nil ? "antigravity" : raw["conversation_id"] != nil ? "cursor" : "claude"
@@ -37,21 +36,22 @@ func normalize(_ raw: [String: Any]) -> Event? {
     let call = raw["toolCall"] as? [String: Any]
     let args = (call?["args"] ?? raw["tool_input"] ?? raw["toolArgs"]) as? [String: Any]
     let tool = text(call?["name"], raw["tool_name"], raw["toolName"], raw["tool"])
-    let error = text(raw["error"], (raw["error"] as? [String: Any])?["message"])
+    let hasError = raw["error"] != nil && !(raw["error"] is NSNull)
+    let nameLower = name.lowercased()
     let kind: Event.Kind
-    switch name.lowercased() {
+    switch nameLower {
     case "sessionstart": kind = .session_start
     case "sessionend": kind = .session_end
     case "userpromptsubmit", "usersubmittedprompt", "beforesubmitprompt", "beforeagent", "preinvocation", "postinvocation": kind = .working
     case "pretooluse", "beforetool": kind = tool == "AskUserQuestion" ? .pending : .tool_start
-    case "posttooluse", "aftertool": kind = error == nil ? .tool_end : .error
+    case "posttooluse", "aftertool", "posttoolusefailure": kind = .tool_end
     case "permissionrequest": kind = .pending
     case "notification":
         guard let type = text(raw["notification_type"], raw["notificationType"]), ["permission_prompt", "ToolPermission", "elicitation_dialog"].contains(type) else { return nil }
         kind = .pending
-    case "stopfailure", "posttoolusefailure", "erroroccurred": kind = .error
+    case "stopfailure", "erroroccurred": kind = .error
     case "stop", "afteragent", "agentstop":
-        if error != nil || raw["terminationReason"] as? String == "ERROR" || raw["status"] as? String == "error" { kind = .error }
+        if hasError || raw["terminationReason"] as? String == "ERROR" || raw["status"] as? String == "error" { kind = .error }
         else if raw["terminationReason"] as? String == "USER_CANCELED" { kind = .session_end }
         else { kind = raw["fullyIdle"] as? Bool == false ? .working : .done }
     default:
@@ -59,6 +59,7 @@ func normalize(_ raw: [String: Any]) -> Event? {
         kind = mapped
     }
     var e = Event(agent: agent, id: id, event: kind)
+    e.ts = started
     e.session_id = e.key
     e.workspace = text(raw["cwd"], (raw["workspacePaths"] as? [String])?.first, (raw["workspace_roots"] as? [String])?.first, raw["workspace"]) ?? ""
     e.tool = short(tool)
@@ -69,13 +70,19 @@ func normalize(_ raw: [String: Any]) -> Event? {
     // Only known executable names: even the first token may be a secret assignment.
     let safe = ["git", "make", "swift", "xcodebuild", "npm", "pnpm", "cargo", "go", "pytest", "node", "python3"]
     let executable = command.flatMap { safe.contains($0) ? $0 : nil }
-    e.summary = kind == .error ? "执行出错，请在原应用查看" : short(text(path.map { ($0 as NSString).lastPathComponent }, executable, args?["ToolName"]))
+    if kind == .error { e.summary = "执行出错，请在原应用查看" }
+    else if kind == .tool_end && (hasError || nameLower == "posttoolusefailure") { e.summary = "工具执行失败" }
+    else { e.summary = short(text(path.map { ($0 as NSString).lastPathComponent }, executable, args?["ToolName"])) }
     let origin = option("--parent").flatMap(Int32.init) ?? getppid()
     let parent = terminalInfo(from: origin)
     e.pid = (raw["pid"] as? Int32) ?? parent.pid ?? origin
     let env = ProcessInfo.processInfo.environment
     e.host_app = text(raw["host_app"], parent.host, env["__CFBundleIdentifier"], env["TERM_PROGRAM"])
-    if agent == .antigravity && !(text(raw["transcriptPath"]) ?? "").contains("antigravity-cli/") { e.host_app = "com.google.antigravity" }
+    if agent == .antigravity, e.host_app == nil {
+        let transcript = text(raw["transcriptPath"]) ?? ""
+        if transcript.contains("antigravity-ide/") { e.host_app = "com.google.antigravity-ide" }
+        else if !transcript.contains("antigravity-cli/") { e.host_app = "com.google.antigravity" }
+    }
     if let pane = env["TMUX_PANE"], let server = env["TMUX"]?.split(separator: ",").first { e.terminal_target = "tmux:\(pane):\(server)" }
     else if let pane = env["WEZTERM_PANE"] { e.terminal_target = "wezterm:\(pane):" + (env["WEZTERM_UNIX_SOCKET"] ?? "") }
     else { e.terminal_target = text(raw["terminal_target"], env["ITERM_SESSION_ID"], env["TERM_SESSION_ID"]) }
@@ -84,9 +91,16 @@ func normalize(_ raw: [String: Any]) -> Event? {
 
 signal(SIGPIPE, SIG_IGN)
 let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-guard fd >= 0, var address = unixAddress(socketPath), fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
-      withSockaddr(&address, { connect(fd, $0, $1) }) == 0 else { exit(0) }
-if let raw = payload(), let event = normalize(raw), var data = try? JSONEncoder().encode(event), data.count <= 16384 {
+guard fd >= 0, var address = unixAddress(socketPath), fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { exit(0) }
+if withSockaddr(&address, { connect(fd, $0, $1) }) != 0 {
+    var error: Int32 = 0
+    var length = socklen_t(MemoryLayout.size(ofValue: error))
+    guard errno == EINPROGRESS, waitForFD(fd, POLLOUT, until: .now() + .milliseconds(50)),
+          getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0, error == 0 else { exit(0) }
+}
+// A slow stdin must not timestamp an earlier tool result after a concurrent Stop.
+let started = Int64(Date().timeIntervalSince1970 * 1000)
+if let raw = payload(), let event = normalize(raw, started: started), var data = try? JSONEncoder().encode(event), data.count <= 16384 {
     data.append(10)
     writeAll(fd, data)
 }

@@ -4,22 +4,28 @@ import Shared
 // Bounded snapshots only. A recent log alone does not prove activity.
 enum Recovery {
     typealias JSON = [String: Any]
-    static func snapshot(root: String, timeout: TimeInterval) -> [(Event, Date)] {
+    static func snapshot(root: String, timeout: TimeInterval, hosts: [String: Int32]) -> [(Event, Date)] {
         let fm = FileManager.default
         var result: [(Event, Date)] = []
         func names(_ path: String) -> [String] {
             ((try? fm.contentsOfDirectory(atPath: path)) ?? []).filter { !$0.hasPrefix(".") }
         }
-        func recent(_ path: String) -> Date? {
-            guard let meta = try? fm.attributesOfItem(atPath: path), meta[.type] as? FileAttributeType == .typeRegular,
+        func recent(_ path: String, type: FileAttributeType = .typeRegular) -> Date? {
+            guard let meta = try? fm.attributesOfItem(atPath: path), meta[.type] as? FileAttributeType == type,
                   let date = meta[.modificationDate] as? Date, date.timeIntervalSinceNow > -timeout else { return nil }
             return date
         }
+        func newest(_ dir: String, type: FileAttributeType, suffix: String = "") -> ArraySlice<(String, Date)> {
+            let entries = names(dir).compactMap { name -> (String, Date)? in
+                guard name.hasSuffix(suffix), let date = recent(dir + name, type: type) else { return nil }
+                return (name, date)
+            }
+            return entries.sorted { $0.1 > $1.1 }.prefix(128)
+        }
         func json(_ data: Data) -> JSON? { (try? JSONSerialization.jsonObject(with: data)) as? JSON }
         let claude = root + "/.claude/sessions/"
-        for name in names(claude).prefix(128) where name.hasSuffix(".json") {
-            let path = claude + name
-            guard let date = recent(path), let file = FileHandle(forReadingAtPath: path) else { continue }
+        for (name, date) in newest(claude, type: .typeRegular, suffix: ".json") {
+            guard let file = FileHandle(forReadingAtPath: claude + name) else { continue }
             defer { try? file.close() }
             guard let obj = json(file.readData(ofLength: 32768)), let id = obj["sessionId"] as? String,
                   let pid = obj["pid"] as? Int32, pid > 1, let start = processStart(pid),
@@ -29,7 +35,7 @@ enum Recovery {
             e.workspace = obj["cwd"] as? String; e.pid = pid; e.host_app = terminalInfo(from: pid).host; e.ts = nil
             result.append((e, date))
         }
-        func log(_ path: String, agent: Agent, id: String) {
+        func log(_ path: String, agent: Agent, id: String, host: String? = nil, pid: Int32? = nil) {
             guard let date = recent(path), let file = FileHandle(forReadingAtPath: path) else { return }
             defer { try? file.close() }
             guard let size = try? file.seekToEnd() else { return }
@@ -43,15 +49,19 @@ enum Recovery {
                 if ["task_started","turn_started","preinvocation","pretooluse","user_input","tool_call","function_call"].contains(kind) {
                     var e = Event(agent: agent, id: id, event: .working)
                     e.ts = nil; e.workspace = body["cwd"] as? String
-                    if agent == .antigravity { e.host_app = "com.google.antigravity" }
+                    e.host_app = host; e.pid = pid
                     result.append((e, date)); return
                 }
                 if kind == "message" && body["role"] as? String == "assistant" { return }
             }
         }
-        let brain = root + "/.gemini/antigravity/brain/"
-        for id in names(brain).prefix(128) {
-            log(brain + id + "/.system_generated/logs/transcript.jsonl", agent: .antigravity, id: id)
+        for host in Agent.antigravity.bundleIDs {
+            guard let pid = hosts[host], pid > 1, kill(pid, 0) == 0 else { continue }
+            let folder = host == "com.google.antigravity-ide" ? "antigravity-ide" : "antigravity"
+            let brain = root + "/.gemini/" + folder + "/brain/"
+            for (id, _) in newest(brain, type: .typeDirectory) {
+                log(brain + id + "/.system_generated/logs/transcript.jsonl", agent: .antigravity, id: id, host: host, pid: pid)
+            }
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy/MM/dd"
