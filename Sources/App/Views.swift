@@ -70,7 +70,8 @@ struct IslandView: View {
                         ForEach(rows) { row in
                             line(row).frame(height: 58)
                                 .task(id: row.updated) {
-                                    guard row.agent == .antigravity else { return }
+                                    guard row.agent == .antigravity,
+                                          row.agyInfo?.project == nil || row.agyInfo?.title == nil else { return }
                                     let info = await Task.detached(priority: .utility) {
                                         AntigravityInfo.lookup(row, root: home)
                                     }.value

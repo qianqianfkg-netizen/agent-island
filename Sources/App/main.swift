@@ -94,14 +94,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = NSMenu()
         item.menu?.delegate = self
         if getenv("ISLAND_TEST") == nil || args == ["--measure"] { watchDesktop() }
+        #if DEBUG
         if CommandLine.arguments.contains("--measure"), getenv("ISLAND_TEST") != nil { measureIdle() }
+        #endif
         NotificationCenter.default.addObserver(self, selector: #selector(layout), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         #if DEBUG
         if getenv("ISLAND_TEST") != nil { enableSnapshots() }
         #endif
     }
 
-    // Opt-in release smoke test. No sampling is scheduled in normal operation.
+    #if DEBUG
+    // Opt-in test harness sampling; never shipped in a release binary.
     func measureIdle() {
         for delay in [2, 5, 8, 12] {
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) {
@@ -117,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
     }
+    #endif
 
     #if DEBUG
     var signals: [DispatchSourceSignal] = []
@@ -229,7 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let width = open ? max(432, notch + 176) : (notch > 0 ? notch + 168 : 138)
         let height = bar + (open ? CGFloat(min(store.sessions.count, 6) * 58 + 10) : 0)
         let rect = NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height)
-        let view = IslandView(rows: store.ordered, counts: store.counts, notch: notch, bar: bar, expanded: open,
+        let counts = store.counts
+        let view = IslandView(rows: store.ordered, counts: counts, notch: notch, bar: bar, expanded: open,
                               updateInfo: store.updateInfo,
                               select: { [weak self] in self?.select($0) }, close: { [weak self] in self?.store.archive($0.id) })
         if let panel, let host = panel.contentView as? ClickThroughHostingView {

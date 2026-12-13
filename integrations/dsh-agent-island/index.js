@@ -33,7 +33,7 @@ export function apply(ctx) {
     setImmediate(() => {
       if (state.waits.get(key) !== wait) return
       wait.visible = true
-      report(session, 'working')
+      report(session, 'working', wait.tool, wait.summary)
     })
   }
   function endWait(session, state, key) {
@@ -121,11 +121,14 @@ export function apply(ctx) {
         break
       }
       // Audit events bracket the actual decision even if another answerer owns the waterfall.
-      case 'approval/asked':
-        beginWait(s, data.id, '等待审批', data.toolName)
+      case 'approval/asked': {
+        // A missing id must not collapse concurrent approvals into the same wait key.
+        const id = data?.id ?? Symbol('approval')
+        beginWait(s, id, '等待审批', data?.toolName)
         break
+      }
       case 'approval/decided':
-        endWait(s, stateFor(s), data.id)
+        endWait(s, stateFor(s), data?.id)
         break
       case 'turn/start': case 'step/start': report(s, 'working', undefined, '思考中', type); break
       case 'tool/call': report(s, 'tool_start', data?.name); break

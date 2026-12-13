@@ -35,7 +35,8 @@ enum Recovery {
             e.workspace = obj["cwd"] as? String; e.pid = pid; e.host_app = terminalInfo(from: pid).host; e.ts = nil
             result.append((e, date))
         }
-        func log(_ path: String, agent: Agent, id: String, host: String? = nil, pid: Int32? = nil) {
+        func log(_ path: String, agent: Agent, id: String, host: String? = nil, pid: Int32? = nil,
+                 anchor: ((JSON) -> (host: String, pid: Int32)?)? = nil) {
             guard let date = recent(path), let file = FileHandle(forReadingAtPath: path) else { return }
             defer { try? file.close() }
             guard let size = try? file.seekToEnd() else { return }
@@ -49,7 +50,8 @@ enum Recovery {
                 if ["task_started","turn_started","preinvocation","pretooluse","user_input","tool_call","function_call"].contains(kind) {
                     var e = Event(agent: agent, id: id, event: .working)
                     e.ts = nil; e.workspace = body["cwd"] as? String
-                    e.host_app = host; e.pid = pid
+                    if let found = anchor?(row) { e.host_app = found.host; e.pid = found.pid }
+                    else { e.host_app = host; e.pid = pid }
                     result.append((e, date)); return
                 }
                 if kind == "message" && body["role"] as? String == "assistant" { return }
@@ -63,13 +65,24 @@ enum Recovery {
                 log(brain + id + "/.system_generated/logs/transcript.jsonl", agent: .antigravity, id: id, host: host, pid: pid)
             }
         }
+        // A fresh transcript alone does not prove a live Codex session. Anchor recovery to a
+        // process whose cwd matches the rollout; otherwise a killed CLI can resurface as a
+        // "running" ghost card that hover-time PID checks cannot retire.
+        func liveCodex(_ row: JSON) -> (host: String, pid: Int32)? {
+            let body = row["payload"] as? JSON ?? row
+            guard let cwd = body["cwd"] as? String, !cwd.isEmpty,
+                  let pid = runningPID(in: cwd), pid > 1,
+                  let host = terminalInfo(from: pid).host else { return nil }
+            return (host, pid)
+        }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy/MM/dd"
         for day in [Date(), Date().addingTimeInterval(-86400)] {
             let dir = root + "/.codex/sessions/" + formatter.string(from: day) + "/"
             for name in names(dir).sorted(by: >).prefix(64) where name.hasSuffix(".jsonl") {
                 let id = String(name.dropLast(6).suffix(36))
-                if UUID(uuidString: id) != nil { log(dir + name, agent: .codex, id: id) }
+                guard UUID(uuidString: id) != nil else { continue }
+                log(dir + name, agent: .codex, id: id, anchor: liveCodex)
             }
         }
         return result

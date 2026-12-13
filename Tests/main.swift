@@ -257,6 +257,9 @@ func testSetup() throws {
             let obj = try JSONSerialization.jsonObject(with: first) as! Registry.JSON
             let hooks = obj["hooks"] as! [String: [Registry.JSON]]
             check(hooks["Notification"]?.count, nil)
+            check(hooks["permissionRequest"]?.count, 1)
+            check(hooks["errorOccurred"]?.count, 1)
+            check(hooks["userPromptSubmitted"]?.count, 1)
             precondition((hooks["notification"]?.first?["bash"] as? String)?.contains("--event notification ") == true)
         }
         if agent != .opencode {
@@ -266,6 +269,7 @@ func testSetup() throws {
         if agent == .claude {
             var obj = try JSONSerialization.jsonObject(with: first) as! Registry.JSON
             var hooks = obj["hooks"] as! [String: [Registry.JSON]]
+            check(hooks["PostToolUseFailure"]?.count, 1)
             var group = hooks["SessionStart"]![0]
             var items = group["hooks"] as! [Registry.JSON]
             items[0]["timeout"] = 7
@@ -298,7 +302,17 @@ func testSetup() throws {
     check(try Data(contentsOf: reg.config(.codex)), bad)
     let formatter = DateFormatter(); formatter.dateFormat = "yyyy/MM/dd"
     let today = formatter.string(from: Date())
-    try write(URL(fileURLWithPath: home + "/.codex/sessions/\(today)/rollout-\(UUID()).jsonl"), Data("{\"payload\":{\"type\":\"task_started\"}}\n".utf8))
+    let codexDir = home + "/.codex/sessions/\(today)/"
+    try fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
+    let liveCodex = codexDir + "rollout-live.jsonl"
+    try write(URL(fileURLWithPath: liveCodex), Data("{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"\(home)\"}}\n{\"payload\":{\"type\":\"task_started\"}}\n".utf8))
+    let running = Process()
+    running.executableURL = URL(fileURLWithPath: "/bin/sh")
+    running.arguments = ["-c", "cd \(home) && exec /bin/sleep 60"]
+    try running.run()
+    usleep(100_000)
+    defer { running.terminate() }
+    try write(URL(fileURLWithPath: codexDir + "rollout-\(UUID()).jsonl"), Data("{\"payload\":{\"type\":\"task_started\"}}\n".utf8))
     let claude = home + "/.claude/sessions/", brain = home + "/.gemini/antigravity/brain/"
     let transcript = "/.system_generated/logs/transcript.jsonl"
     let active = Data("{\"type\":\"USER_INPUT\"}\n".utf8)
@@ -317,7 +331,12 @@ func testSetup() throws {
     func snapshot(_ hosts: [String: Int32]) -> [Event] {
         Recovery.snapshot(root: home, timeout: 1800, hosts: hosts).map { $0.0 }
     }
-    check(Set(snapshot([:]).map(\.agent)), [.claude, .codex])
+    // Recover only a Codex transcript anchored to a live process cwd; ghost logs stay retired.
+    let recoveredAgents = Set(snapshot([:]).map(\.agent))
+    check(recoveredAgents.contains(.codex), true)
+    let codexCard = snapshot([:]).first { $0.agent == .codex }
+    precondition(codexCard != nil)
+    check(kill(codexCard!.pid ?? 0, 0), 0)
     check(snapshot([desktop: Int32.max]).count, 2)
     for (host, id) in [(desktop, "z"), (ide, "ide")] {
         let events = snapshot([host: getpid()])

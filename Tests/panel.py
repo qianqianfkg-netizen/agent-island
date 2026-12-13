@@ -27,10 +27,15 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         time.sleep(.6)
         snap(False,'true [2, 0, 0]','compact')
         snap(True,'true [1, 0, 0]',None)
-        send('antigravity','pending'); send('claude','done')
+        # Expanded preview with several distinct agents visible at once.
+        send('dsh','working',2147483647); send('codex','working',2147483647)
+        send('antigravity','pending',2147483647); send('claude','done',2147483647)
+        send('gemini','working',2147483647); send('cursor','done',2147483647)
+        send('copilot','working',2147483647); send('opencode','done',2147483647)
         time.sleep(.4)
-        snap(False,'true [1, 1, 1]','detail')
-        send('dsh','session_end'); send('antigravity','session_end'); send('claude','session_end')
+        snap(False,'true [4, 1, 3]','detail')
+        for agent in ['dsh','codex','antigravity','claude','gemini','cursor','copilot','opencode']:
+            send(agent,'session_end')
         time.sleep(.3)
         app.send_signal(signal.SIGHUP)
         assert 'false [0, 0, 0]' in app.stdout.readline()

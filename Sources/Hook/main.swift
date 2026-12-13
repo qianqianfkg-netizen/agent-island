@@ -34,9 +34,15 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     guard let agent = Agent(rawValue: text(option("--agent"), raw["agent"]) ?? fallback),
           !(agent == .claude && raw["cursor_version"] != nil) else { return nil }
     let call = raw["toolCall"] as? [String: Any]
-    let args = (call?["args"] ?? raw["tool_input"] ?? raw["toolArgs"]) as? [String: Any]
+    func object(_ value: Any?) -> [String: Any]? {
+        if let object = value as? [String: Any] { return object }
+        guard let string = value as? String, let data = string.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+    let args = object(call?["args"]) ?? object(raw["tool_input"]) ?? object(raw["toolInput"]) ?? object(raw["toolArgs"])
     let tool = text(call?["name"], raw["tool_name"], raw["toolName"], raw["tool"])
-    let hasError = raw["error"] != nil && !(raw["error"] is NSNull)
+    let toolError = object(raw["tool_result"])?["error"]
+    let hasError = (raw["error"] != nil && !(raw["error"] is NSNull)) || toolError != nil
     let nameLower = name.lowercased()
     let kind: Event.Kind
     switch nameLower {
@@ -51,7 +57,8 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
         kind = .pending
     case "stopfailure", "erroroccurred": kind = .error
     case "stop", "afteragent", "agentstop":
-        if hasError || raw["terminationReason"] as? String == "ERROR" || raw["status"] as? String == "error" { kind = .error }
+        if hasError || raw["terminationReason"] as? String == "ERROR" ||
+           (raw["status"] as? String)?.lowercased() == "error" { kind = .error }
         else if raw["terminationReason"] as? String == "USER_CANCELED" { kind = .session_end }
         else { kind = raw["fullyIdle"] as? Bool == false ? .working : .done }
     default:

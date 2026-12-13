@@ -49,6 +49,10 @@ with socket.socket(socket.AF_UNIX) as server:
     receive(dict(data,status='error'),'error','--event','AfterAgent')
     receive(dict(data,error={'code':1}),'error','--event','agentStop')
     receive(dict(data,error=None),'done','--event','Stop')
+    receive(dict(data,agent='copilot',toolInput=json.dumps({'CommandLine':'npm test'})),'pending','--event','permissionRequest')
+    receive(dict(data,toolArgs=json.dumps({'CommandLine':'npm test'})),'tool_start','--agent','copilot','--event','preToolUse')
+    receive(dict(data,toolArgs={'CommandLine':'npm test'}),'tool_start','--agent','copilot','--event','preToolUse')
+    receive(dict(data,cwd='/tmp',tool_result={'error':{'message':'SECRET'},'result_type':'failure'}),'tool_end','--agent','copilot','--event','postToolUse',summary='工具执行失败')
     ide = 'com.google.antigravity-ide'
     receive(dict(data,host_app=ide),'tool_start',host_app=ide)
     for key in ['__CFBundleIdentifier','TERM_PROGRAM']: os.environ.pop(key,None)

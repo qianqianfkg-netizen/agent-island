@@ -3,8 +3,8 @@ import Shared
 
 @MainActor
 extension AppDelegate {
-    func discover(_ agents: [Agent]) {
-        for a in agents where !prefs.bool(forKey: "ignored." + a.rawValue) && !registry.connected(a) {
+    func discover(_ agents: [Agent], connected: [Agent: Bool]? = nil) {
+        for a in agents where !prefs.bool(forKey: "ignored." + a.rawValue) && !(connected?[a] ?? registry.connected(a)) {
             discovered.insert(a)
         }
         item.button?.toolTip = discovered.isEmpty ? "Agent Island" : "发现可接入的 Agent：" + discovered.map(\.name).sorted().joined(separator: "、")
@@ -16,12 +16,13 @@ extension AppDelegate {
             registry.installed(a) || a.bundleIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
         }
         discovered.removeAll()
-        discover(found)
+        let connected = Dictionary(uniqueKeysWithValues: Agent.allCases.map { ($0, registry.connected($0)) })
+        discover(found, connected: connected)
         let sub = NSMenu()
         menu.addItem(withTitle: discovered.isEmpty ? "管理 Agent" : "管理 Agent · \(discovered.count) 个可接入", action: nil, keyEquivalent: "").submenu = sub
         for a in Agent.allCases {
-            let connected = registry.connected(a)
-            let state = connected ? "已接入" : discovered.contains(a) ? "可接入" : found.contains(a) ? "已忽略" : "未检测到"
+            let isConnected = connected[a] ?? false
+            let state = isConnected ? "已接入" : discovered.contains(a) ? "可接入" : found.contains(a) ? "已忽略" : "未检测到"
             let row = sub.addItem(withTitle: a.name + "　" + state, action: nil, keyEquivalent: "")
             row.image = agentLogo(a.rawValue)?.copy() as? NSImage
             row.image?.size = NSSize(width: 16, height: 16)
@@ -33,9 +34,9 @@ extension AppDelegate {
             let managed = FileManager.default.fileExists(atPath: registry.receipt(a).path)
             if a == .dsh { action("备份并打开插件位置…", #selector(connect)) }
             else if managed { action("断开接入…", #selector(connect)) }
-            else if !connected { action("一键接入…", #selector(connect)) }
+            else if !isConnected { action("一键接入…", #selector(connect)) }
             else { actions.addItem(withTitle: "非本次安装，保留配置", action: nil, keyEquivalent: "") }
-            if !connected { action(prefs.bool(forKey: "ignored." + a.rawValue) ? "恢复提醒" : "忽略", #selector(ignore)) }
+            if !isConnected { action(prefs.bool(forKey: "ignored." + a.rawValue) ? "恢复提醒" : "忽略", #selector(ignore)) }
         }
     }
 

@@ -7,6 +7,7 @@ final class Server {
     private var listener: DispatchSourceRead?
     private var clients: [Int32: DispatchSourceRead] = [:]
     private let receive: (Event) -> Void
+    private let decoder = JSONDecoder()
 
     init(path: String = socketPath, receive: @escaping (Event) -> Void) throws {
         self.receive = receive
@@ -65,7 +66,7 @@ final class Server {
             bytes.append(contentsOf: buf.prefix(n))
             while let newline = bytes.firstIndex(of: 10) {
                 let line = bytes[..<newline]
-                if line.count <= 16384, let event = try? JSONDecoder().decode(Event.self, from: line) { receive(event) }
+                if line.count <= 16384, let event = try? decoder.decode(Event.self, from: line) { receive(event) }
                 bytes.removeSubrange(...newline)
             }
             if bytes.count > 16384 { clients.removeValue(forKey: fd)?.cancel() }

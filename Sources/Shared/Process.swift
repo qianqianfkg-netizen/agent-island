@@ -25,6 +25,34 @@ func executablePath(_ pid: pid_t) -> String? {
     return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : nil
 }
 
+// Find a live process whose cwd matches a rollout's recorded workdir. Used by recovery so a
+// stale Codex transcript cannot resurrect a card after its CLI exited. Bounded and best-effort:
+// macOS only exposes another process's cwd when the user has sufficient privileges.
+package func runningPID(in workdir: String) -> Int32? {
+    let wanted = (workdir as NSString).resolvingSymlinksInPath
+    let count = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
+    guard count > 0 else { return nil }
+    var pids = [pid_t](repeating: 0, count: Int(count) + 16)
+    let filled = pids.withUnsafeMutableBytes { raw in
+        proc_listpids(UInt32(PROC_ALL_PIDS), 0, raw.baseAddress, Int32(raw.count))
+    }
+    guard filled > 0 else { return nil }
+    for pid in pids.prefix(Int(filled) / MemoryLayout<pid_t>.size) where pid > 1 {
+        guard processInfo(pid) != nil else { continue }
+        var info = proc_vnodepathinfo()
+        let size = withUnsafeMutablePointer(to: &info) { pointer in
+            proc_pidinfo(pid, Int32(PROC_PIDVNODEPATHINFO), 0, pointer, Int32(MemoryLayout<proc_vnodepathinfo>.size))
+        }
+        guard size == MemoryLayout<proc_vnodepathinfo>.size, info.pvi_cdir.vip_path.0 != 0 else { continue }
+        let cwd = withUnsafePointer(to: &info.pvi_cdir.vip_path) { pointer in
+            String(cString: UnsafeRawPointer(pointer).assumingMemoryBound(to: CChar.self))
+        }
+        guard (cwd as NSString).resolvingSymlinksInPath == wanted else { continue }
+        return pid
+    }
+    return nil
+}
+
 // Walk up from `pid`: the first non-shell process is the agent, the first app executable is the terminal.
 package func terminalInfo(from pid: pid_t) -> (host: String?, pid: Int32?) {
     var host: String?
