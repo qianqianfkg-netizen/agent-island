@@ -230,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let height = bar + (open ? CGFloat(min(store.sessions.count, 6) * 58 + 10) : 0)
         let rect = NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height)
         let view = IslandView(rows: store.ordered, counts: store.counts, notch: notch, bar: bar, expanded: open,
+                              updateInfo: store.updateInfo,
                               select: { [weak self] in self?.select($0) }, close: { [weak self] in self?.store.archive($0.id) })
         if let panel, let host = panel.contentView as? ClickThroughHostingView {
             panel.ignoresMouseEvents = false

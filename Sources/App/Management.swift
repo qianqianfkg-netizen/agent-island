@@ -23,6 +23,8 @@ extension AppDelegate {
             let connected = registry.connected(a)
             let state = connected ? "已接入" : discovered.contains(a) ? "可接入" : found.contains(a) ? "已忽略" : "未检测到"
             let row = sub.addItem(withTitle: a.name + "　" + state, action: nil, keyEquivalent: "")
+            row.image = agentLogo(a.rawValue)?.copy() as? NSImage
+            row.image?.size = NSSize(width: 16, height: 16)
             let actions = NSMenu(); row.submenu = actions
             func action(_ title: String, _ selector: Selector) {
                 let i = actions.addItem(withTitle: title, action: selector, keyEquivalent: "")

@@ -17,12 +17,31 @@ struct Session: Identifiable {
     var timestamp: Int64?
     var workspace = ""
     var title: String?
+    var agyInfo: AntigravityInfo?
     var tool: String?
     var summary: String?
     var pid: Int32?
     var host: String?
     var target: String?
     var unread: Bool { status == .done || status == .error }
+
+    var project: String {
+        if agent != .antigravity, let title { return title }
+        if let name = agyInfo?.project { return name }
+        if let url = URL(string: workspace), url.isFileURL { return url.lastPathComponent }
+        return (workspace as NSString).lastPathComponent
+    }
+
+    var chatTitle: String? { agent == .antigravity ? agyInfo?.title ?? title : nil }
+
+    var activity: String { [tool, summary].compactMap { $0 }.joined(separator: " · ") }
+
+    var detail: String {
+        if let chatTitle, chatTitle != project, activity.isEmpty || (status == .running && summary != "工具执行失败") {
+            return chatTitle
+        }
+        return activity
+    }
 
     func destination<App>(in apps: [App], aliases: (App) -> Set<String>, bundleID: (App) -> String?) -> App? {
         if let host = host?.lowercased(), let exact = apps.first(where: { aliases($0).contains(host) }) { return exact }
@@ -127,6 +146,14 @@ final class Store {
     deinit { expiry?.cancel() }
     private(set) var sessions: [String: Session] = [:]
     var changed: (Session?) -> Void = { _ in }
+
+    func updateInfo(_ info: AntigravityInfo, for row: Session) {
+        guard var current = sessions[row.id], current.updated == row.updated, current.host == row.host,
+              current.agyInfo != info else { return }
+        current.agyInfo = info
+        sessions[row.id] = current
+        changed(nil)
+    }
     var ordered: [Session] {
         sessions.values.sorted {
             ($0.status.priority, $0.since, $0.id) < ($1.status.priority, $1.since, $1.id)
@@ -159,6 +186,12 @@ final class Store {
         s.status = status
         s.updated = now
         s.timestamp = e.ts ?? s.timestamp
+        if e.agent == .antigravity, let host = e.host_app,
+           AntigravityInfo.folder(for: host) != AntigravityInfo.folder(for: s.host) {
+            s.agyInfo = nil
+            s.workspace = ""
+            s.title = nil
+        }
         if let cwd = e.workspace, !cwd.isEmpty { s.workspace = cwd }
         s.title = short(e.title) ?? s.title
         s.tool = inferred == nil ? short(e.tool) : nil

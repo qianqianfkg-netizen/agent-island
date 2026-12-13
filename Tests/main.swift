@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Shared
 
 func check<T: Equatable>(_ a: T, _ b: T, line: Int = #line) {
@@ -21,6 +22,69 @@ func check<T: Equatable>(_ a: T, _ b: T, line: Int = #line) {
         precondition(s.ordered.isEmpty)
     }
 testStates()
+
+@MainActor func testLogos() {
+    for agent in Agent.allCases {
+        let image = agentLogo(agent.rawValue)
+        precondition(image?.isValid == true && image?.isTemplate == true, agent.rawValue)
+    }
+}
+MainActor.assumeIsolated { testLogos() }
+
+func testAntigravityInfo() throws {
+    precondition(home.hasPrefix("/tmp/island-check."))
+    let folder = home + "/.gemini/antigravity"
+    let path = folder + "/conversation_summaries.db"
+    let store = Store()
+    var event = Event(agent: .antigravity, id: "antigravity:one", event: .working)
+    event.workspace = "file:///tmp/Hook%20Project"
+    store.apply(event)
+    let row = store.ordered[0]
+    check(row.project, "Hook Project")
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    check(AntigravityInfo.lookup(row, root: home), nil)
+    precondition(!FileManager.default.fileExists(atPath: path))
+    var db: OpaquePointer?
+    check(sqlite3_open(path, &db), SQLITE_OK)
+    let sql = """
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, title TEXT);
+    INSERT INTO conversation_summaries VALUES ('one', '["file:///tmp/My%20Project/"]', '  修复悬停  '),
+      ('two', 'broken', '其他会话'), ('empty', '[]', '  ');
+    """
+    check(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+    let info = AntigravityInfo.lookup(row, root: home)!
+    check(info.project, "My Project"); check(info.title, "修复悬停")
+    store.updateInfo(info, for: row)
+    check(store.ordered[0].project, "My Project"); check(store.ordered[0].detail, "修复悬停")
+    check(store.ordered[0].since, row.since)
+    var ide = row; ide.host = "com.google.antigravity-ide"
+    check(AntigravityInfo.lookup(ide, root: home), nil)
+    event.event = .tool_start; event.tool = "ask_question"
+    store.apply(event, now: row.updated.addingTimeInterval(1))
+    store.updateInfo(AntigravityInfo(project: nil, title: "过期"), for: row)
+    check(store.ordered[0].chatTitle, "修复悬停"); check(store.ordered[0].detail, "等待回答问题")
+    event.host_app = ide.host; event.workspace = "/tmp/ide"
+    store.apply(event, now: row.updated.addingTimeInterval(2))
+    check(store.ordered[0].project, "ide"); check(store.ordered[0].chatTitle, nil)
+    store.archive(row.id); store.updateInfo(info, for: row); check(store.ordered.count, 0)
+    func lookup(_ id: String) -> AntigravityInfo? {
+        store.apply(Event(agent: .antigravity, id: id, event: .working))
+        return AntigravityInfo.lookup(store.sessions["antigravity:" + id]!, root: home)
+    }
+    check(lookup("two"), AntigravityInfo(project: nil, title: "其他会话"))
+    check(lookup("empty"), AntigravityInfo(project: nil, title: nil))
+    check(lookup("' OR 1=1 --"), nil)
+    check(sqlite3_close(db), SQLITE_OK)
+    // macOS may persist the sidecars on close. Copy just the checkpointed fixture.
+    let closed = home + "/closed"
+    let dir = closed + "/.gemini/antigravity"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    try FileManager.default.copyItem(atPath: path, toPath: dir + "/conversation_summaries.db")
+    check(AntigravityInfo.lookup(row, root: closed), info)
+    check(try FileManager.default.contentsOfDirectory(atPath: dir), ["conversation_summaries.db"])
+}
+try testAntigravityInfo()
 func testCleanup() {
     let store = Store()
     let start = Date()

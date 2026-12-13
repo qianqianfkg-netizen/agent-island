@@ -36,6 +36,7 @@ build() {
     cp "$bin/NotchIsland" "$out/Contents/MacOS/"
     cp "$bin/notch-island-hook" "$out/Contents/Helpers/"
     cp Info.plist "$out/Contents/"
+    cp LICENSE "$out/Contents/Resources/"
     cp -R integrations/dsh-agent-island integrations/opencode "$out/Contents/Resources/integrations/"
     touch "$out/Contents/Resources/agent-island.install"
     codesign --force --sign - "$out/Contents/Helpers/notch-island-hook"

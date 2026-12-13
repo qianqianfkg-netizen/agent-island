@@ -3,6 +3,18 @@ import SwiftUI
 import Shared
 
 extension Agent {
+    var logoStyle: AnyShapeStyle {
+        switch self {
+        case .antigravity:
+            AnyShapeStyle(LinearGradient(colors: [.red, .yellow, .green, .blue, .blue],
+                                         startPoint: UnitPoint(x: 0.64, y: 0), endPoint: UnitPoint(x: 0.4, y: 0.72)))
+        case .dsh: AnyShapeStyle(Color(red: 0.34, green: 0.55, blue: 1))
+        case .claude: AnyShapeStyle(Color(red: 0.92, green: 0.53, blue: 0.38))
+        case .gemini: AnyShapeStyle(LinearGradient(colors: [.pink, .purple, .blue, .cyan], startPoint: .topTrailing, endPoint: .bottomLeading))
+        case .codex, .cursor, .copilot, .opencode: AnyShapeStyle(Color.white.opacity(0.94))
+        }
+    }
+
     var name: String {
         switch self {
         case .dsh: "DeepSeek Harness"
@@ -40,6 +52,7 @@ struct IslandView: View {
     let notch: CGFloat
     let bar: CGFloat
     let expanded: Bool
+    let updateInfo: (AntigravityInfo, Session) -> Void
     let select: (Session) -> Void
     let close: (Session) -> Void
 
@@ -56,6 +69,13 @@ struct IslandView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(rows) { row in
                             line(row).frame(height: 58)
+                                .task(id: row.updated) {
+                                    guard row.agent == .antigravity else { return }
+                                    let info = await Task.detached(priority: .utility) {
+                                        AntigravityInfo.lookup(row, root: home)
+                                    }.value
+                                    if let info, !Task.isCancelled { updateInfo(info, row) }
+                                }
                         }
                     }.padding(.horizontal, 12)
                 }.padding(.bottom, 10)
@@ -77,19 +97,20 @@ struct IslandView: View {
     }
 
     func line(_ s: Session) -> some View {
-        let project = s.title ?? (s.workspace as NSString).lastPathComponent
-        let detail = [s.tool, s.summary].compactMap { $0 }.joined(separator: " · ")
+        let project = s.project, detail = s.detail
+        let hint = [s.chatTitle, s.activity, "切回 \(s.host ?? s.agent.name)"]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         return HStack(spacing: 4) {
             Button { select(s) } label: {
                 HStack(spacing: 11) {
                     Group {
                         if let logo = agentLogo(s.agent.rawValue) { Image(nsImage: logo).resizable().scaledToFit() }
-                        else { Image(systemName: s.agent == .dsh ? "terminal" : s.agent == .antigravity ? "mountain.2" : "chevron.left.forwardslash.chevron.right").font(.system(size: 18)) }
-                    }.frame(width: 22, height: 22).foregroundStyle(.white.opacity(0.9))
+                        else { Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 18)) }
+                    }.frame(width: 22, height: 22).foregroundStyle(s.agent.logoStyle).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 7) {
                             Text(project.isEmpty ? s.agent.name : project).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
-                            if !project.isEmpty { Text(s.agent.name).font(.system(size: 11)).foregroundStyle(.white.opacity(0.69)) }
+                            if !project.isEmpty { Text(s.agent.name).font(.system(size: 11)).foregroundStyle(.white.opacity(0.69)).fixedSize() }
                         }
                         Text(detail.isEmpty ? s.status.label : detail).font(.system(size: 12)).foregroundStyle(.white.opacity(0.75)).truncationMode(.middle)
                     }.lineLimit(1)
@@ -99,7 +120,7 @@ struct IslandView: View {
                         Text(s.since, style: .timer).monospacedDigit().fixedSize().frame(width: 68, alignment: .trailing).foregroundStyle(.white.opacity(0.67))
                     }.font(.system(size: 11, weight: .medium))
                 }.padding(.leading, 8).frame(height: 54).contentShape(Rectangle())
-            }.buttonStyle(.plain).help("切回 \(s.host ?? s.agent.name)")
+            }.buttonStyle(.plain).help(hint)
             Button { close(s) } label: {
                 Image(systemName: "xmark").font(.system(size: 11, weight: .medium)).frame(width: 28, height: 32).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(.white.opacity(0.72)).help(s.unread ? "标为已读" : "关闭此条")

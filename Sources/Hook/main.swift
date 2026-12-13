@@ -61,10 +61,11 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     var e = Event(agent: agent, id: id, event: kind)
     e.ts = started
     e.session_id = e.key
-    e.workspace = text(raw["cwd"], (raw["workspacePaths"] as? [String])?.first, (raw["workspace_roots"] as? [String])?.first, raw["workspace"]) ?? ""
+    let workspace = (raw["workspacePaths"] as? [String])?.first { !$0.isEmpty }
+    e.workspace = text(agent == .antigravity ? workspace : nil, raw["cwd"], workspace, (raw["workspace_roots"] as? [String])?.first, raw["workspace"]) ?? ""
     e.tool = short(tool)
     e.call_id = text(call?["id"], raw["tool_use_id"], raw["call_id"])
-    e.title = short(text(raw["title"], raw["_title"]))
+    e.title = short(text(agent == .antigravity ? raw["conversationTitle"] : nil, raw["title"], raw["_title"]))
     let path = text(args?["Path"], args?["file_path"], args?["path"])
     let command = text(args?["CommandLine"], args?["command"])?.split(whereSeparator: \.isWhitespace).first.map(String.init)
     // Only known executable names: even the first token may be a secret assignment.

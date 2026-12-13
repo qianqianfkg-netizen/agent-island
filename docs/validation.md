@@ -7,6 +7,7 @@
 - 单行 NDJSON v1：`agent` + `session_id` 去重，`event` 必需；`workspace/title/tool/summary/pid/host_app/terminal_target/ts` 按可得信息提供。`ts` 为毫秒；扩展 `call_id` 关联并行工具。拒绝未知版本和空 ID。仅用工具名称、文件名或少量安全命令名，不传完整命令、提示词、回答、工具结果、原始报错。目录、工具名、文件名仍可能包含敏感信息。状态仅驻内存。
 - `session_start/working/tool_start/tool_end` → 运行；`pending/error/done` → 待确认、报错、完成未读。`session_end` 只保留未读。后台完成、进入待处理或出错才触发预览；切回宿主清掉该应用全部完成条目，不清错误。未知宿主无法静默，前台识别精度为应用而非标签页。普通终端只激活应用；WezTerm/tmux 根据继承的分屏标识尝试定位。
 - 主屏固定 `NSScreen.screens.first`；有刘海时两侧留空。仅展开时显示动态时长。静默归档对运行或待处理使用最近截止点的单次任务，默认 30 分钟。悬停才对运行和待处理条目做 `kill(pid,0)`，未读保留。五类受控工具按调用 ID 推断，默认 4 秒，读写慢时可能误报；没有 ID 时降级按工具名关联，同名并发无法精确区分。`ask_question` 立即待回答，`PostInvocation` 只结束本次调用，`Stop` 才判定完成。
+- Antigravity 行出现或收到事件更新时，后台按会话 ID 只读查询 `~/.gemini/{antigravity,antigravity-ide}/conversation_summaries.db` 的 `workspace_uris` 和 `title`。首个本地工作区目录名作项目名，不是自定义项目别名；第二行优先显示聊天标题，审批、错误和工具失败优先提示。悬停提示保留工具信息。标题可能包含敏感信息，会出现在展开面板和自动预览中；不查正文或预览字段。索引缺失或版本不兼容时使用事件字段，不猜测最近会话，不轮询。
 - 点击优先匹配宿主别名，失败后匹配 Agent 的 bundle ID。macOS 14 起 `activateIgnoringOtherApps` 已弃用且无效；激活请求被拒绝或 200 ms 后仍未切换且用户没切到其他应用时，尝试 `NSWorkspace.openApplication`。回调仅归档点击时的同一条未读，不能清除新一轮。tmux/WezTerm 不继承输出管道。
 - 启动/首次切入后 3 秒防抖，在主线程取活跃应用 PID，后台扫描。Claude 会话文件、Antigravity 桌面与 IDE 各自 brain 子目录先按修改时间过滤，再各取最新 128 项。Claude 需 busy/running 和活 PID；Antigravity 在扫描前和回填时核对宿主及 PID，补录绑定该 PID。Codex 仅今天/昨天目录。后两种 Agent 只看日志末尾 64 KiB；目录时间未随深层日志更新、缺少标记或长期静默仍可能漏记。
 

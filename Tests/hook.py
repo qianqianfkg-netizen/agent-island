@@ -38,6 +38,7 @@ with socket.socket(socket.AF_UNIX) as server:
         return duration
     for name, kind in [('SessionStart','session_start'),('PreInvocation','working'),('PreToolUse','tool_start'),('PostToolUse','tool_end'),('PostInvocation','working'),('Stop','done')]:
         receive(data,kind,'--agent','antigravity','--event',name)
+    receive(dict(data,cwd='/tmp',workspacePaths=['','/tmp/a'],conversationTitle='检查状态\nSECRET'), 'tool_start',title='检查状态')
     receive(dict(data,terminationReason='ERROR'), 'error','--event','Stop')
     receive(dict(data,error='API_TOKEN=SECRET'), 'error','--event','Stop')
     for name in ['PostToolUse', 'AfterTool', 'PostToolUseFailure']:
