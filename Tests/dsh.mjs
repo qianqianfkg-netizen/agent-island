@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import { once } from 'node:events'
+import { setImmediate as tick } from 'node:timers/promises'
 import { apply } from '../integrations/dsh-agent-island/index.js'
 
 const handlers = new Map(), records = []
@@ -25,7 +26,17 @@ async function through(id) {
 }
 server.listen(path)
 await once(server, 'listening')
-const ctx = {on(name, fn) { handlers.set(name, fn); return () => handlers.delete(name) }}
+const ctx = {
+  on(name, fn) { handlers.set(name, fn); return () => handlers.delete(name) },
+  get(name) {
+    if (name === 'sessionTitle') return {
+      get(s) {
+        if (s === session) return {title:'任务甲', source:{kind:'provider'}}
+        if (s.header.id === 'xyz') return {title:'SECRET prompt', source:{kind:'fallback'}}
+      }
+    }
+  }
+}
 const dispose = apply(ctx)
 const session = {header:{id:'abc',cwd:'/tmp/foo'}}
 const emit = (type, data) => handlers.get('session/event')(session, {type, data})
@@ -34,10 +45,11 @@ const now = Date.now
 Date.now = () => 1700000000000
 handlers.get('session/created')(session)
 emit('turn/start'); emit('tool/call', {name:'bash',arguments:'SECRET'})
-const next = Promise.resolve({result:'unchanged'})
-for (const name of ['approval/request','user-questions/request']) {
-  assert.equal(handlers.get(name)({agent:{session}}, () => next), next)
-}
+assert(!handlers.has('approval/request')) // No participation in authorization.
+let answer
+const next = new Promise(resolve => { answer = resolve })
+assert.equal(handlers.get('user-questions/request')({agent:{session}}, () => next), next)
+await tick(); answer({result:'unchanged'}); await next
 const complete = () => emit('turn/end', {reason:{kind:'completed'}})
 emit('tool/result', {error:{reason:'SECRET'}}); complete()
 emit('turn/start'); handlers.get('agent/error')({agent:{session},error:new Error('oops')})
@@ -53,7 +65,7 @@ created('boundary', 'x')
 Date.now = now
 await through('boundary')
 const lifecycle = records.slice(0,-1)
-assert.deepEqual(lifecycle.map(e => e.event), ['session_start','working','tool_start','pending','pending','tool_end','done',
+assert.deepEqual(lifecycle.map(e => e.event), ['session_start','working','tool_start','pending','working','tool_end','done',
   'working','error','working','done','working','error','working','error','working','error','error','session_end','done'])
 assert(lifecycle.every((e, i) => e.ts === 1700000000000 + i && e.host_app === 'Apple_Terminal' &&
   e.session_id === 'dsh:abc' && e.workspace === '/tmp/foo' && e.v === 1))
@@ -69,6 +81,54 @@ const before = records.length
 for (let i = 0; i < 70; i++) created(`burst${i}`)
 await through('burst69')
 assert.deepEqual(records.slice(before).map(e => e.session_id), Array.from({length:64}, (_,i) => `dsh:burst${i+6}`))
+// The desktop answerer can claim the waterfall without ever invoking a later listener.
+const other = {header:{id:'xyz', cwd:'/tmp/foo'}}
+const otherEmit = (type,data) => handlers.get('session/event')(other, {type,data})
+const latest = id => records.findLast(e => e.session_id === `dsh:${id}`)
+emit('turn/start'); otherEmit('turn/start')
+otherEmit('session/title', {title:'SECRET prompt', source:{kind:'fallback'}})
+otherEmit('session/title', {title:'任务乙', source:{kind:'user'}})
+emit('approval/asked', {id:'auto', toolName:'autoDenied'})
+await Promise.resolve()
+emit('approval/decided', {id:'auto', outcome:'rejected'})
+emit('approval/asked', {id:'1', toolName:'bash', reason:'SECRET'})
+await tick()
+emit('tool/result', {message:{toolCallId:'unrelated'}})
+otherEmit('step/start')
+created('parallel'); await through('parallel')
+assert.deepEqual(['abc','xyz'].map(id => [latest(id).title, latest(id).event]),
+  [['任务甲','pending'],['任务乙','working']])
+assert.equal(latest('abc').summary, '等待审批')
+assert.equal(latest('abc').tool, 'bash')
+assert(!records.some(e => e.tool === 'autoDenied'))
+emit('approval/asked', {id:'2', toolName:'edit'})
+await tick()
+emit('approval/decided', {id:'1', outcome:'allowed-once'})
+emit('session/title', {title:'任务甲改名', source:{kind:'user'}})
+created('one-left'); await through('one-left')
+assert.equal(latest('abc').title, '任务甲改名')
+assert.equal(latest('abc').event, 'pending')
+assert.equal(latest('abc').tool, 'edit')
+emit('approval/decided', {id:'2', outcome:'cancelled'})
+created('resumed'); await through('resumed')
+assert.equal(latest('abc').event, 'working')
+complete(); emit('session/title', {title:'迟到的标题', source:{kind:'provider'}})
+emit('approval/decided', {id:'2', outcome:'cancelled'})
+created('finished'); await through('finished')
+assert.equal(latest('abc').event, 'done')
+const question = new Promise(resolve => { answer = resolve })
+const request = {agent:{session:other}, questions:[{intent:{kind:'approval'}, question:'SECRET'}]}
+assert.equal(handlers.get('user-questions/request')(request, () => question), question)
+await tick()
+otherEmit('tool/result', {message:{toolCallId:'unrelated'}})
+created('question'); await through('question')
+assert.equal(latest('xyz').summary, '等待审批')
+otherEmit('turn/end', {reason:{kind:'interrupted'}})
+answer({answers:[]}); await question
+created('cancelled'); await through('cancelled')
+assert.equal(latest('xyz').event, 'session_end')
+assert.equal(latest('xyz').title, '任务乙')
+assert(!JSON.stringify(records).includes('SECRET'))
 dispose()
 process.env.__CFBundleIdentifier = 'com.deepseek.dsh'
 const stop = apply(ctx)

@@ -26,17 +26,26 @@ struct Session: Identifiable {
     var unread: Bool { status == .done || status == .error }
 
     var project: String {
-        if agent != .antigravity, let title { return title }
+        if agent != .antigravity && agent != .dsh, let title { return title }
         if let name = agyInfo?.project { return name }
         if let url = URL(string: workspace), url.isFileURL { return url.lastPathComponent }
         return (workspace as NSString).lastPathComponent
     }
 
-    var chatTitle: String? { agent == .antigravity ? agyInfo?.title ?? title : nil }
+    var chatTitle: String? {
+        switch agent {
+        case .antigravity: agyInfo?.title ?? title
+        case .dsh: title
+        default: nil
+        }
+    }
 
     var activity: String { [tool, summary].compactMap { $0 }.joined(separator: " · ") }
 
     var detail: String {
+        if agent == .dsh, status == .pending, let summary, let chatTitle, chatTitle != project {
+            return "\(summary) · \(chatTitle)"
+        }
         if let chatTitle, chatTitle != project, activity.isEmpty || (status == .running && summary != "工具执行失败") {
             return chatTitle
         }

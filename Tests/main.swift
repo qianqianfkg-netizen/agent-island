@@ -23,6 +23,23 @@ func check<T: Equatable>(_ a: T, _ b: T, line: Int = #line) {
     }
 testStates()
 
+func testDSHLabels() {
+    let store = Store()
+    var a = Event(agent: .dsh, id: "a", event: .pending)
+    a.workspace = "/tmp/Workspace"; a.title = "任务甲"; a.summary = "等待审批"; a.tool = "bash"
+    var b = Event(agent: .dsh, id: "b", event: .working)
+    b.workspace = a.workspace; b.title = "任务乙"; b.summary = "思考中"
+    store.apply(a); store.apply(b)
+    check(store.counts, [1,1,0])
+    check(store.ordered.map(\.project), ["Workspace", "Workspace"])
+    check(store.ordered.map(\.detail), ["等待审批 · 任务甲", "任务乙"])
+    check(store.ordered.first?.activity, "bash · 等待审批")
+    a.event = .working; a.title = nil; a.summary = "思考中"; a.tool = nil
+    store.apply(a)
+    check(store.counts, [2,0,0]); check(store.sessions[a.key]?.detail, "任务甲")
+}
+testDSHLabels()
+
 @MainActor func testLogos() {
     for agent in Agent.allCases {
         let image = agentLogo(agent.rawValue)
