@@ -55,3 +55,5 @@ swift build
 ./install.sh build
 /usr/bin/python3 Tests/measure.py
 ```
+
+悬停回归需走真实鼠标事件，`Tests/panel.py` 的信号切换会绕过跟踪区。有运行中会话、无通知预览时，将指针移入胶囊中央或下缘，停留 2 秒：应只展开一次。移到会话行应保持展开，移出面板应收起；再快速移入移出，最终应保持收起。

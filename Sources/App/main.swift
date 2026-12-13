@@ -55,8 +55,14 @@ final class IslandPanel: NSPanel {
 final class ClickThroughHostingView: NSHostingView<IslandView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     var hover: (Bool) -> Void = { _ in }
-    override func mouseEntered(with event: NSEvent) { hover(true) }
-    override func mouseExited(with event: NSEvent) { hover(false) }
+    override func mouseEntered(with event: NSEvent) { updateHover() }
+    override func mouseExited(with event: NSEvent) { updateHover() }
+
+    private func updateHover() {
+        // Resizing the tracking area can emit an exit while the pointer is still inside.
+        guard let window, !window.ignoresMouseEvents else { return }
+        hover(NSMouseInRect(NSEvent.mouseLocation, window.frame, false))
+    }
 }
 
 @MainActor
