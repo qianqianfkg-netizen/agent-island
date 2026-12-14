@@ -49,6 +49,8 @@ with socket.socket(socket.AF_UNIX) as server:
     receive(dict(data,status='error'),'error','--event','AfterAgent')
     receive(dict(data,error={'code':1}),'error','--event','agentStop')
     receive(dict(data,error=None),'done','--event','Stop')
+    # Official Stop payloads always include `error`; an empty value means success.
+    receive(dict(data,error=''),'done','--event','Stop')
     receive(dict(data,agent='copilot',toolInput=json.dumps({'CommandLine':'npm test'})),'pending','--event','permissionRequest')
     receive(dict(data,toolArgs=json.dumps({'CommandLine':'npm test'})),'tool_start','--agent','copilot','--event','preToolUse')
     receive(dict(data,toolArgs={'CommandLine':'npm test'}),'tool_start','--agent','copilot','--event','preToolUse')

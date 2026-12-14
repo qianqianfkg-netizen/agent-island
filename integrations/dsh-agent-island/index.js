@@ -65,6 +65,11 @@ export function apply(ctx) {
       const id = session?.header?.id ?? session?.id
       if (!id) return
       const state = stateFor(session)
+      // Any real activity implies a task: announce it before the first event.
+      if (!state.announced && event !== 'session_start' && event !== 'session_end') {
+        state.announced = true
+        report(session, 'session_start')
+      }
       if (cause === 'turn/start' || ['done','error','session_end'].includes(event)) {
         state.waits.clear()
         state.activity = undefined
@@ -108,7 +113,9 @@ export function apply(ctx) {
     }, { prepend: waterfall })
     if (typeof dispose === 'function') off.push(dispose)
   }
-  on('session/created', s => report(s, 'session_start'))
+  // DSH announces a session as soon as "new session" is clicked, before any prompt.
+  // Do not create a visible task until work actually begins.
+  on('session/created', s => { stateFor(s) })
   on('session/disposed', s => report(s, 'session_end'))
   on('agent/inbox/claimed', p => report(p.agent, 'working'))
   on('agent/error', p => report(p.agent, 'error', undefined, undefined, 'agent/error'))

@@ -42,7 +42,12 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     let args = object(call?["args"]) ?? object(raw["tool_input"]) ?? object(raw["toolInput"]) ?? object(raw["toolArgs"])
     let tool = text(call?["name"], raw["tool_name"], raw["toolName"], raw["tool"])
     let toolError = object(raw["tool_result"])?["error"]
-    let hasError = (raw["error"] != nil && !(raw["error"] is NSNull)) || toolError != nil
+    // Antigravity's Stop payload always carries `error`; an empty string means success.
+    func nonemptyError(_ value: Any?) -> Bool {
+        if let text = value as? String { return !text.isEmpty }
+        return value != nil && !(value is NSNull)
+    }
+    let hasError = nonemptyError(raw["error"]) || nonemptyError(toolError)
     let nameLower = name.lowercased()
     let kind: Event.Kind
     switch nameLower {
