@@ -24,6 +24,9 @@ struct Session: Identifiable {
     var host: String?
     var target: String?
     var unread: Bool { status == .done || status == .error }
+    // Incremented only by real activity after a terminal event. Duplicate terminal
+    // events keep it, so a row the user has already clicked stays identifiable.
+    var generation: UInt64 = 0
 
     var project: String {
         if agent != .antigravity && agent != .dsh, let title { return title }
@@ -62,6 +65,13 @@ struct Session: Identifiable {
 final class Store {
     var foreground = Set<String>()
     private var dismissed: [String: (date: Date, timestamp: Int64?)] = [:]
+    private struct TurnMark {
+        var terminal: Status?
+        var terminalTS: Int64?
+        var activity = false
+        var generation: UInt64 = 0
+    }
+    private var turns: [String: TurnMark] = [:]
 
     func activate(_ names: Set<String>) {
         foreground = names
@@ -77,12 +87,12 @@ final class Store {
         guard sessions[e.key] == nil, dismissed[e.key] == nil, since.timeIntervalSinceNow > -timeout else { return }
         apply(e, now: since)
     }
-    var approvalDelay: TimeInterval = 4
-    private var calls: [String: [String: DispatchWorkItem]] = [:]
     private var waiting: [String: [String: String]] = [:]
+    // Test seam only: the product no longer infers approval from a missing tool_end.
+    // Kept so the regression test can shrink any future timer-based guess and fail fast.
+    var approvalDelay: TimeInterval = 4
 
     private func cancel(_ key: String) {
-        calls.removeValue(forKey: key)?.values.forEach { $0.cancel() }
         waiting[key] = nil
     }
 
@@ -92,25 +102,10 @@ final class Store {
         switch e.event {
         case .tool_end, .tool_start:
             if call.isEmpty { cancel(key); return nil }
-            calls[key]?.removeValue(forKey: call)?.cancel()
             waiting[key]?[call] = nil
             if e.event == .tool_start {
                 if tool == "ask_question" {
                     waiting[key, default: [:]][call] = "等待回答问题"
-                } else if ["run_command", "write_file", "edit_file", "call_mcp_tool"].contains(tool) || tool.hasPrefix("browser_") || tool.hasPrefix("mcp_") {
-                    let work = DispatchWorkItem { [weak self] in
-                        guard let self, var s = sessions[key], calls[key]?.removeValue(forKey: call) != nil else { return }
-                        waiting[key, default: [:]][call] = "疑似等待审批：" + tool
-                        let notify = s.status != .pending
-                        if notify { s.since = Date() }
-                        s.status = .pending
-                        s.tool = nil
-                        s.summary = short(pendingText(key))
-                        sessions[key] = s
-                        changed(notify ? s : nil)
-                    }
-                    calls[key, default: [:]][call] = work
-                    DispatchQueue.main.asyncAfter(deadline: .now() + approvalDelay, execute: work)
                 }
             }
         default: cancel(key)
@@ -171,16 +166,30 @@ final class Store {
 
     func apply(_ e: Event, now: Date = Date()) {
         guard e.v == 1, !e.session_id.isEmpty, e.session_id.utf8.count <= 512 else { return }
+        // Any harness can emit repeated terminal events for one turn (a main completion
+        // plus settling background work). Without new activity in between, a repeat adds
+        // no new information: it must not refresh a card the user is about to click, nor
+        // resurrect one already dismissed. A real new turn always emits working/tool
+        // activity first, which clears this guard.
+        if let mark = turns[e.key], !mark.activity,
+           let repeated: Status = e.event == .done ? .done : (e.event == .error ? .error : nil),
+           mark.terminal == repeated { return }
         let old = sessions[e.key]
         if let last = old?.timestamp ?? dismissed[e.key]?.timestamp, let incoming = e.ts {
             if last > incoming { return }
             // Independent native probes can share a millisecond. A terminal event wins that tie.
             if last == incoming, e.event == .tool_end, old == nil || old?.unread == true { return }
         }
+        // A late replay of an older terminal edge must not overwrite a newer one:
+        // flipping done↔error changes the generation and breaks the clicked snapshot.
+        if let mark = turns[e.key], !mark.activity, mark.terminal != nil, let incoming = e.ts,
+           let terminalTS = mark.terminalTS, incoming < terminalTS { return }
         let inferred = e.agent == .antigravity ? infer(e) : nil
         var status: Status
         switch e.event {
         case .session_end:
+            // The turn is closed, but a late completion should still be allowed through.
+            turns[e.key]?.activity = false
             if old?.unread != true { archive(e.key, timestamp: e.ts) }
             return
         case .session_start, .working, .tool_start, .tool_end: status = .running
@@ -190,7 +199,19 @@ final class Store {
         }
         dismissed[e.key] = nil
         if inferred != nil { status = .pending }
+        var generation: UInt64 = 0
+        if status == .done || status == .error {
+            if turns.count >= 512, let oldest = turns.min(by: { ($0.value.terminalTS ?? 0) < ($1.value.terminalTS ?? 0) }) {
+                turns[oldest.key] = nil
+            }
+            generation = turns[e.key]?.generation ?? 0
+            turns[e.key] = TurnMark(terminal: status, terminalTS: e.ts, activity: false, generation: generation)
+        } else {
+            generation = (turns[e.key]?.generation ?? 0) &+ 1
+            turns[e.key] = TurnMark(terminal: nil, terminalTS: nil, activity: true, generation: generation)
+        }
         var s = old ?? Session(id: e.key, agent: e.agent, status: status, since: now, updated: now)
+        s.generation = generation
         if status != s.status { s.since = now }
         s.status = status
         s.updated = now
@@ -215,8 +236,10 @@ final class Store {
     }
 
     func archiveOpened(_ opened: Session) {
-        guard opened.unread, let current = sessions[opened.id], current.status == opened.status,
-              current.updated == opened.updated, current.timestamp == opened.timestamp else { return }
+        guard opened.unread, let current = sessions[opened.id], current.status == opened.status else { return }
+        // Any harness may emit a duplicate terminal event after the row is drawn;
+        // generation stays stable across those, unlike updated/timestamp.
+        guard current.generation == opened.generation else { return }
         archive(opened.id)
     }
 

@@ -122,34 +122,37 @@ func testCleanup() {
 testCleanup()
 func testApproval() {
     let s = Store()
-    s.approvalDelay = 0.01
+    s.approvalDelay = 0.01 // shrink any timer-based approval guess for a fast regression
     func emit(_ event: Event.Kind, _ tool: String = "run_command", _ call: String = "1") {
         var e = Event(agent: .antigravity, id: "a", event: event)
         e.tool = tool; e.call_id = call
         s.apply(e)
     }
     func advance() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    // An explicit question tool is a real wait signal, not a timeout guess.
     emit(.tool_start, "ask_question")
     check(s.ordered.first?.summary, "等待回答问题")
     emit(.tool_end)
     check(s.ordered.first?.status, .running)
-    emit(.tool_start); emit(.tool_end, "read_file", "2"); advance()
-    check(s.ordered.first?.summary, "疑似等待审批：run_command")
-    check(s.ordered.first?.tool, nil)
-    for event in [Event.Kind.tool_start, .tool_end] {
-        emit(event, "read_file", "3")
-        check(s.ordered.first?.status, .pending)
-        check(s.ordered.first?.tool, nil)
-        check(s.ordered.first?.summary, "疑似等待审批：run_command")
+    // Regression: agy has no approval hook. Let the old approvalDelay elapse with no
+    // tool_end; a slow tool must stay running, never be guessed as "疑似等待审批".
+    for tool in ["run_command", "write_file", "edit_file", "call_mcp_tool", "browser_open", "mcp_custom"] {
+        emit(.tool_start, tool, "slow")
+        advance()
+        check(s.ordered.first?.status, .running)
+        check(s.ordered.first?.summary, nil)
+        check(s.ordered.first?.tool, tool)
+        emit(.tool_end, tool, "slow")
+        check(s.ordered.first?.status, .running)
     }
-    emit(.tool_end); check(s.ordered.first?.tool, "run_command")
-    emit(.working); check(s.ordered.first?.status, .running)
-    for end in [Event.Kind.tool_end, .working, .done] {
-        emit(.tool_start); emit(end); advance()
-        check(s.ordered.first?.status, end == .done ? .done : .running)
-    }
-    emit(.tool_start); s.archive("antigravity:a"); advance()
-    precondition(s.sessions.isEmpty)
+    // A real pending event still notifies.
+    var p = Event(agent: .antigravity, id: "a", event: .pending)
+    p.summary = "等待审批"
+    s.apply(p)
+    check(s.ordered.first?.status, .pending)
+    check(s.ordered.first?.summary, "等待审批")
+    s.apply(Event(agent: .antigravity, id: "a", event: .done))
+    check(s.ordered.first?.status, .done)
 }
 testApproval()
 func testFocus() {
@@ -163,7 +166,11 @@ func testFocus() {
     store.apply(done)
     check(store.counts, [0,0,0]); check(alerts, [])
     store.activate([])
-    store.apply(done); store.apply(done)
+    // A new turn makes a fresh card; a repeated terminal edge alone no longer
+    // resurrects the one archived while the host was in front (universal dedupe).
+    var start = Event(agent: .dsh, id: "1", event: .working)
+    start.ts = 1
+    store.apply(start); store.apply(done); store.apply(done)
     check(alerts, [.done]); check(store.counts, [0,0,1])
     let clicked = store.ordered[0]
     let apps = ["com.deepseek.dsh", "com.apple.Terminal"]
@@ -197,6 +204,103 @@ func testFocus() {
     check(store.counts, [0,0,0])
 }
 testFocus()
+
+func testDuplicateAntigravityDone() {
+    let store = Store()
+    store.activate([])
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    func event(_ id: String, _ kind: Event.Kind, ts: Int64) -> Event {
+        var e = Event(agent: .antigravity, id: id, event: kind)
+        e.ts = ts
+        e.host_app = "Antigravity"
+        e.workspace = "/tmp/kura"
+        e.title = "重复完成"
+        return e
+    }
+    // A second Stop for the same turn must not resurrect a card already dismissed.
+    store.activate(["antigravity"])
+    store.apply(event("gone", .done, ts: now))
+    check(store.counts, [0,0,0])
+    store.activate([])
+    store.apply(event("gone", .done, ts: now + 1))
+    check(store.counts, [0,0,0])
+
+    // A duplicate Stop while the unread card is displayed must not invalidate the
+    // snapshot the user clicks: agy emits multiple terminal events per turn (main
+    // Stop + background tasks), and archiveOpened matches status/updated/timestamp.
+    store.apply(event("card", .working, ts: now + 2))
+    store.apply(event("card", .done, ts: now + 3))
+    let card = store.ordered[0]
+    check(card.status, .done)
+    store.apply(event("card", .done, ts: now + 4))
+    check(store.ordered[0].generation, card.generation)
+    store.archiveOpened(card)
+    check(store.counts, [0,0,0])
+
+    // A real new turn always emits activity first; its completion must not be
+    // suppressed by the previous turn's terminal state.
+    store.apply(event("next", .working, ts: now + 10))
+    store.apply(event("next", .done, ts: now + 11))
+    check(store.counts, [0,0,1])
+    store.archive("antigravity:next")
+
+    // Repeated error events must obey the same idempotence rule as done: dismiss
+    // the alert explicitly, then a later duplicate must not resurrect it.
+    store.apply(event("err", .error, ts: now + 20))
+    check(store.counts, [0,1,0])
+    store.archive("antigravity:err")
+    check(store.counts, [0,0,0])
+    store.apply(event("err", .error, ts: now + 21))
+    check(store.counts, [0,0,0])
+
+    // A different terminal outcome for the same session is a real state change.
+    store.apply(event("switch", .done, ts: now + 30))
+    store.apply(event("switch", .error, ts: now + 31))
+    check(store.ordered[0].status, .error)
+    // A replayed older terminal must not flip the newer outcome or generation.
+    let stable = store.ordered[0]
+    store.apply(event("switch", .done, ts: now + 30))
+    check(store.ordered[0].status, .error)
+    check(store.ordered[0].generation, stable.generation)
+}
+testDuplicateAntigravityDone()
+
+// The duplicate terminal / late-settling pattern is universal: any harness can emit
+// two terminal events for one turn, so the idempotence guard must not be agent-specific.
+func testDuplicateTerminalAllAgents() {
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    for agent in Agent.allCases {
+        let store = Store()
+        store.activate([])
+        func event(_ id: String, _ kind: Event.Kind, ts: Int64) -> Event {
+            var e = Event(agent: agent, id: id, event: kind)
+            e.ts = ts
+            e.host_app = "TestHost"
+            e.workspace = "/tmp/all"
+            return e
+        }
+        // Duplicate done after dismissal must not resurrect the card.
+        store.activate(["testhost"])
+        store.apply(event("gone", .done, ts: now))
+        check(store.counts, [0,0,0])
+        store.activate([])
+        store.apply(event("gone", .done, ts: now + 1))
+        precondition(store.counts == [0,0,0], "\(agent) duplicate done resurrected")
+        // Duplicate terminal while displayed must not invalidate the clicked snapshot.
+        store.apply(event("card", .working, ts: now + 2))
+        store.apply(event("card", .done, ts: now + 3))
+        let card = store.ordered[0]
+        store.apply(event("card", .done, ts: now + 4))
+        store.archiveOpened(card)
+        precondition(store.counts == [0,0,0], "\(agent) duplicate done refreshed card")
+        // A real new turn still shows up.
+        store.apply(event("next", .working, ts: now + 10))
+        store.apply(event("next", .done, ts: now + 11))
+        precondition(store.counts == [0,0,1], "\(agent) new turn suppressed")
+        store.archive("\(agent.rawValue):next")
+    }
+}
+testDuplicateTerminalAllAgents()
 
 func testSocketPressure() {
     var pair = [Int32](repeating: -1, count: 2)
@@ -327,6 +431,19 @@ func testSetup() throws {
     try write(URL(fileURLWithPath: claude + "z.json"), Data("{\"sessionId\":\"test\",\"pid\":\(getpid()),\"status\":\"busy\"}".utf8))
     try write(URL(fileURLWithPath: brain + "z" + transcript), active)
     try write(URL(fileURLWithPath: home + "/.gemini/antigravity-ide/brain/ide" + transcript), active)
+    // A subagent transcript must not recover as a separate card even when fresh.
+    // Use a fresh non-WAL summary DB so the read-only immutable query sees the row.
+    try write(URL(fileURLWithPath: brain + "sub" + transcript), active)
+    let summaryPath = home + "/.gemini/antigravity/conversation_summaries.db"
+    try? fm.removeItem(atPath: summaryPath)
+    for suffix in ["-wal", "-shm"] { try? fm.removeItem(atPath: summaryPath + suffix) }
+    var summaries: OpaquePointer?
+    check(sqlite3_open(summaryPath, &summaries), SQLITE_OK)
+    check(sqlite3_exec(summaries, """
+        CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT NOT NULL DEFAULT '', nesting_depth INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO conversation_summaries (conversation_id, parent_conversation_id, nesting_depth) VALUES ('sub', 'z', 1);
+        """, nil, nil, nil), SQLITE_OK)
+    check(sqlite3_close(summaries), SQLITE_OK)
     let desktop = "com.google.antigravity", ide = "com.google.antigravity-ide"
     func snapshot(_ hosts: [String: Int32]) -> [Event] {
         Recovery.snapshot(root: home, timeout: 1800, hosts: hosts).map { $0.0 }
@@ -340,9 +457,11 @@ func testSetup() throws {
     check(snapshot([desktop: Int32.max]).count, 2)
     for (host, id) in [(desktop, "z"), (ide, "ide")] {
         let events = snapshot([host: getpid()])
-        check(events.count, 3)
-        let recovered = events.first { $0.agent == .antigravity }
-        check(recovered?.session_id, id); check(recovered?.host_app, host); check(recovered?.pid, getpid())
+        let recoveredList = events.filter { $0.agent == .antigravity && $0.session_id != "sub" }
+        check(recoveredList.count, 1)
+        let recovered = recoveredList[0]
+        check(recovered.session_id, id); check(recovered.host_app, host); check(recovered.pid, getpid())
+        precondition(!events.contains { $0.agent == .antigravity && $0.session_id == "sub" })
     }
 }
 try testSetup()

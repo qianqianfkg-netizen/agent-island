@@ -29,10 +29,35 @@ func text(_ items: Any?...) -> String? {
 
 func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     guard let name = text(option("--event"), raw["hookEventName"], raw["hook_event_name"], raw["event"]),
-          let id = text(raw["conversationId"], raw["conversation_id"], raw["session_id"], raw["sessionId"], raw["thread_id"]), id.utf8.count <= 480 else { return nil }
+          let ownID = text(raw["conversationId"], raw["conversation_id"], raw["session_id"], raw["sessionId"], raw["thread_id"]), ownID.utf8.count <= 480 else { return nil }
     let fallback = raw["conversationId"] != nil ? "antigravity" : raw["conversation_id"] != nil ? "cursor" : "claude"
     guard let agent = Agent(rawValue: text(option("--agent"), raw["agent"]) ?? fallback),
           !(agent == .claude && raw["cursor_version"] != nil) else { return nil }
+    // Any harness can emit one hook payload per subagent, carrying its own id plus a
+    // parent/root id. A subagent is part of the parent turn, not a separate task.
+    // Prefer the immediate parent, then the root; skip empty, oversized or self-referential
+    // values so one malformed field cannot defeat the fallback. An explicit depth/origin
+    // marker that says "root" also disables folding.
+    var markedRoot = false
+    if let depth = raw["nestingDepth"] as? Int, depth <= 0 { markedRoot = true }
+    if let depth = raw["nesting_depth"] as? Int, depth <= 0 { markedRoot = true }
+    for key in ["isSubagent", "subagent"] {
+        if let flag = raw[key] as? Bool, !flag { markedRoot = true }
+    }
+    if let origin = text(raw["origin"], raw["sessionOrigin"]), origin.lowercased() != "subagent" { markedRoot = true }
+    var parentID: String?
+    if !markedRoot {
+        for value in [raw["parentConversationId"], raw["parent_conversation_id"],
+                      raw["parentSessionId"], raw["parent_session_id"],
+                      raw["rootConversationId"], raw["root_conversation_id"],
+                      raw["rootSessionId"], raw["root_session_id"]] {
+            if let candidate = text(value), !candidate.isEmpty, candidate.utf8.count <= 480, candidate != ownID {
+                parentID = candidate
+                break
+            }
+        }
+    }
+    let id = parentID ?? ownID
     let call = raw["toolCall"] as? [String: Any]
     func object(_ value: Any?) -> [String: Any]? {
         if let object = value as? [String: Any] { return object }

@@ -34,7 +34,9 @@ with socket.socket(socket.AF_UNIX) as server:
             e = json.loads(line)
             assert e['event'] == expected and e['v'] == 1 and e['pid'] > 1, e
             for key, value in fields.items(): assert e.get(key) == value, e
-            if e['agent']=='antigravity': assert e['session_id']=='antigravity:abc' and e['workspace']=='/tmp/a'
+            if e['agent']=='antigravity':
+                expected_session = fields.get('session_id', 'antigravity:abc')
+                assert e['session_id']==expected_session and e['workspace']=='/tmp/a', e
         return duration
     for name, kind in [('SessionStart','session_start'),('PreInvocation','working'),('PreToolUse','tool_start'),('PostToolUse','tool_end'),('PostInvocation','working'),('Stop','done')]:
         receive(data,kind,'--agent','antigravity','--event',name)
@@ -51,6 +53,31 @@ with socket.socket(socket.AF_UNIX) as server:
     receive(dict(data,error=None),'done','--event','Stop')
     # Official Stop payloads always include `error`; an empty value means success.
     receive(dict(data,error=''),'done','--event','Stop')
+    # Antigravity subagents send their own conversationId plus a parent/root id in the
+    # common hook payload. They must not appear as separate island sessions.
+    receive(dict(data, conversationId='sub-1', parentConversationId='parent-1',
+                 rootConversationId='parent-1', nestingDepth=1), 'tool_start',
+            session_id='antigravity:parent-1')
+    receive(dict(data, conversationId='sub-2', parentConversationId='parent-1',
+                 agentName='research'), 'tool_start', session_id='antigravity:parent-1')
+    receive(dict(data, conversationId='sub-3', rootConversationId='parent-1'), 'tool_start',
+            session_id='antigravity:parent-1')
+    receive(dict(data, conversationId='sub-4', parentConversationId='x'*481,
+                 rootConversationId='parent-1'), 'tool_start', session_id='antigravity:parent-1')
+    receive(dict(data, conversationId='sub-5', parentConversationId='parent-1',
+                 agent='cursor'), 'tool_start', session_id='cursor:parent-1')
+    # The same parent-field convention works for every native harness, not just agy.
+    receive(dict(data, session_id='sub-6', parentSessionId='parent-2'),
+            'tool_start', '--agent', 'codex', session_id='codex:parent-2')
+    receive(dict(data, conversationId='sub-7', root_session_id='parent-3'),
+            'tool_start', '--agent', 'claude', session_id='claude:parent-3')
+    # A self-referential or explicitly non-subagent field must not erase a standalone card.
+    receive(dict(data, conversationId='solo', parentSessionId='solo'),
+            'tool_start', '--agent', 'codex', session_id='codex:solo')
+    receive(dict(data, conversationId='root', parentSessionId='parent-x', nestingDepth=0),
+            'tool_start', '--agent', 'codex', session_id='codex:root')
+    receive(dict(data, conversationId='root2', parentSessionId='parent-x', origin='session'),
+            'tool_start', '--agent', 'codex', session_id='codex:root2')
     receive(dict(data,agent='copilot',toolInput=json.dumps({'CommandLine':'npm test'})),'pending','--event','permissionRequest')
     receive(dict(data,toolArgs=json.dumps({'CommandLine':'npm test'})),'tool_start','--agent','copilot','--event','preToolUse')
     receive(dict(data,toolArgs={'CommandLine':'npm test'}),'tool_start','--agent','copilot','--event','preToolUse')

@@ -138,6 +138,34 @@ await flush()
 assert.equal(latest('xyz').event, 'session_end')
 assert.equal(latest('xyz').title, '任务乙')
 assert(!JSON.stringify(records).includes('SECRET'))
+// A subagent is a child Session of its parent turn, not a separate island task.
+// Its activity must be folded onto the parent session, including tool and error edges.
+const child = {header:{id:'child-1', cwd:'/tmp/foo', parentSession:'abc', origin:'subagent'}}
+const childEmit = (type, data) => handlers.get('session/event')(child, {type, data})
+handlers.get('session/created')?.(child)
+// A nested child must fold all the way to the root, not to the immediate parent.
+const grandchild = {header:{id:'grand-1', cwd:'/tmp/foo', parentSession:'child-1', origin:'subagent'}}
+handlers.get('session/created')?.(grandchild)
+handlers.get('session/event')(grandchild, {type:'turn/start', data:{turn:1}})
+childEmit('turn/start', {turn:1})
+handlers.get('agent/inbox/claimed')({agent:{session:child}})
+childEmit('tool/call', {name:'bash'})
+handlers.get('agent/error')({agent:{session:child}, error:new Error('SECRET')})
+childEmit('turn/end', {reason:{kind:'completed'}})
+await flush()
+assert.equal(records.some(e => e.session_id === 'dsh:child-1'), false, 'subagent must not get its own card')
+assert.equal(records.some(e => e.session_id === 'dsh:grand-1'), false, 'nested subagent must not get its own card')
+assert.equal(latest('abc').event, 'error') // child failure rolls up to the parent
+// Settling activity after turn/end must not re-announce a terminal card
+// without a new turn/start (duplicate terminal edges are deduped by the store).
+const before = records.filter(e => e.session_id === 'dsh:abc').length
+emit('step/start')
+await flush()
+assert.equal(records.filter(e => e.session_id === 'dsh:abc').length, before,
+  'settling activity after terminal must not refresh the card')
+emit('turn/start'); emit('turn/end', {reason:{kind:'completed'}})
+await flush()
+assert.equal(latest('abc').event, 'done')
 dispose()
 process.env.__CFBundleIdentifier = 'com.deepseek.dsh'
 const stop = apply(ctx)

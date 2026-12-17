@@ -1,9 +1,33 @@
 import Foundation
+import SQLite3
 import Shared
 
 // Bounded snapshots only. A recent log alone does not prove activity.
 enum Recovery {
     typealias JSON = [String: Any]
+    // Antigravity records subagents in conversation_summaries.db with a parent id and
+    // nesting_depth > 0. Recovery must not resurrect them as separate island cards.
+    private static func isSubagent(root: String, folder: String, id: String) -> Bool {
+        let path = root + "/.gemini/" + folder + "/conversation_summaries.db"
+        guard FileManager.default.fileExists(atPath: path) else { return false }
+        // A read-only SQLite connection can still create WAL sidecars. Use an immutable
+        // snapshot only for a checkpointed file; a live WAL must already have its -shm.
+        let live = FileManager.default.fileExists(atPath: path + "-wal")
+        let fm = FileManager.default
+        guard live == fm.fileExists(atPath: path + "-shm"), !fm.fileExists(atPath: path + "-journal") else { return false }
+        let uri = URL(fileURLWithPath: path).absoluteString + (live ? "" : "?immutable=1")
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
+        guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK else { return false }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let sql = "SELECT 1 FROM conversation_summaries WHERE conversation_id = ? AND " +
+                  "(nesting_depth > 0 OR parent_conversation_id <> '') LIMIT 1"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_bind_text(statement, 1, id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK else { return false }
+        return sqlite3_step(statement) == SQLITE_ROW
+    }
     static func snapshot(root: String, timeout: TimeInterval, hosts: [String: Int32]) -> [(Event, Date)] {
         let fm = FileManager.default
         var result: [(Event, Date)] = []
@@ -62,6 +86,7 @@ enum Recovery {
             let folder = host == "com.google.antigravity-ide" ? "antigravity-ide" : "antigravity"
             let brain = root + "/.gemini/" + folder + "/brain/"
             for (id, _) in newest(brain, type: .typeDirectory) {
+                guard !isSubagent(root: root, folder: folder, id: id) else { continue }
                 log(brain + id + "/.system_generated/logs/transcript.jsonl", agent: .antigravity, id: id, host: host, pid: pid)
             }
         }

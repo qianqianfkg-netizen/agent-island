@@ -10,13 +10,43 @@ export function apply(ctx) {
     : env.ITERM_SESSION_ID || env.TERM_SESSION_ID
   const host = process.versions.electron ? 'com.deepseek.dsh' : env.__CFBundleIdentifier || env.TERM_PROGRAM
   const sessions = new Map()
+  const parents = new Map()
+  // DSH subagents are real child Sessions with their own ids. Island folds them into
+  // the root turn instead of showing one card per child. parentSession names the direct
+  // creator, so remember each edge as it is observed and walk to the true root. A
+  // bounded seen-set keeps a malformed ancestry from stalling the observer.
+  function rememberParent(session) {
+    const header = session?.header
+    const id = header?.id ?? session?.id
+    if (header?.origin === 'subagent' && header.parentSession && id && id !== header.parentSession) {
+      parents.set(id, header.parentSession)
+    }
+  }
+  function rootSession(source) {
+    const session = source?.session ?? source
+    rememberParent(session)
+    const header = session?.header
+    if (header?.origin !== 'subagent' || !header.parentSession) return session
+    let root = header.parentSession
+    const seen = new Set([header.id ?? session.id, root])
+    for (let depth = 0; depth < 8; depth++) {
+      const parent = parents.get(root)
+      if (!parent || seen.has(parent)) break
+      seen.add(parent)
+      root = parent
+    }
+    // Keep the child's cwd so a subagent started in another directory still
+    // contributes a meaningful project to the parent card.
+    return { header: { ...header, id: root, origin: undefined, parentSession: undefined } }
+  }
   // DSH's fallback is a verbatim prefix of the user's prompt, not a generated title.
   function displayTitle(snapshot) {
     if (['provider', 'user'].includes(snapshot?.source?.kind) && typeof snapshot.title === 'string') {
       return snapshot.title.slice(0, 160)
     }
   }
-  function stateFor(session) {
+  function stateFor(source) {
+    const session = rootSession(source)
     const id = session.header?.id ?? session.id
     if (!sessions.has(id)) {
       let title
@@ -61,16 +91,26 @@ export function apply(ctx) {
   }
   function report(source, event, tool, summary, cause) {
     try {
-      const session = source?.session ?? source
+      const raw = source?.session ?? source
+      const session = rootSession(raw)
       const id = session?.header?.id ?? session?.id
       if (!id) return
+      // A child's normal turn/end is not the parent's completion: it must not
+      // close the parent card. Its work and errors still roll up to the parent.
+      if (raw !== session && cause === 'turn/end' && event === 'done') return
       const state = stateFor(session)
+      const terminal = event === 'done' || event === 'error' || event === 'session_end'
+      // Settling work can emit activity after a terminal event. Without new
+      // turn/start it adds no task: do not refresh or resurrect the card.
+      if (state.terminal && !terminal && cause !== 'turn/start' && event !== 'session_start') return
+      if (cause === 'turn/start') state.terminal = undefined
+      if (terminal) state.terminal = event
       // Any real activity implies a task: announce it before the first event.
       if (!state.announced && event !== 'session_start' && event !== 'session_end') {
         state.announced = true
         report(session, 'session_start')
       }
-      if (cause === 'turn/start' || ['done','error','session_end'].includes(event)) {
+      if (cause === 'turn/start' || terminal) {
         state.waits.clear()
         state.activity = undefined
       }
@@ -117,7 +157,9 @@ export function apply(ctx) {
   // Do not create a visible task until work actually begins.
   on('session/created', s => { stateFor(s) })
   on('session/disposed', s => report(s, 'session_end'))
-  on('agent/inbox/claimed', p => report(p.agent, 'working'))
+  // A claimed inbox item is real new work; it clears a previous terminal edge
+  // even if the harness has not yet emitted its turn/start event.
+  on('agent/inbox/claimed', p => report(p.agent, 'working', undefined, undefined, 'turn/start'))
   on('agent/error', p => report(p.agent, 'error', undefined, undefined, 'agent/error'))
   on('session/event', (s, { type, data }) => {
     switch (type) {
@@ -144,7 +186,7 @@ export function apply(ctx) {
         const reason = data?.reason?.kind ?? data?.reason
         const event = ['error', 'max-tokens', 'blocked'].includes(reason) ? 'error'
           : ['interrupted', 'aborted', 'forked'].includes(reason) ? 'session_end' : 'done'
-        report(s, event)
+        report(s, event, undefined, undefined, 'turn/end')
         break
       }
     }
