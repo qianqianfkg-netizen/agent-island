@@ -97,7 +97,7 @@ export function apply(ctx) {
       if (!id) return
       // A child's normal turn/end is not the parent's completion: it must not
       // close the parent card. Its work and errors still roll up to the parent.
-      if (raw !== session && cause === 'turn/end' && event === 'done') return
+      if (raw !== session && (event === 'done' || event === 'session_end')) return
       const state = stateFor(session)
       const terminal = event === 'done' || event === 'error' || event === 'session_end'
       // Settling work can emit activity after a terminal event. Without new

@@ -66,6 +66,32 @@ with socket.socket(socket.AF_UNIX) as server:
                  rootConversationId='parent-1'), 'tool_start', session_id='antigravity:parent-1')
     receive(dict(data, conversationId='sub-5', parentConversationId='parent-1',
                  agent='cursor'), 'tool_start', session_id='cursor:parent-1')
+    # Deeply nested subagents fold to the root even when the direct parent is also present.
+    receive(dict(data, conversationId='sub-8', parentConversationId='child-1',
+                 rootConversationId='root-1', nestingDepth=2), 'tool_start',
+            session_id='antigravity:root-1')
+    receive(dict(data, conversationId='sub-9', parentConversationId='parent-1',
+                 rootConversationId='x'*481, nestingDepth=2), 'tool_start',
+            session_id='antigravity:parent-1')
+    # A child's normal Stop/SessionEnd must not close or complete the parent turn.
+    def receive_none(payload, *args):
+        run(payload, *args)
+        with server.accept()[0] as c:
+            assert c.recv(1) == b''
+    receive_none(dict(data, conversationId='child-stop', parentConversationId='parent-1',
+                      error=''), '--event', 'Stop')
+    receive_none(dict(data, conversationId='child-stop', parentConversationId='parent-1',
+                      terminationReason='USER_CANCELED'), '--event', 'Stop')
+    receive_none(dict(data, conversationId='child-stop', parentConversationId='parent-1'),
+                 '--event', 'SessionEnd')
+    # A child's error still rolls up to the parent.
+    receive(dict(data, conversationId='child-stop', parentConversationId='parent-1',
+                 terminationReason='ERROR'), 'error', '--event', 'Stop',
+            session_id='antigravity:parent-1')
+    # A child's title must not overwrite the parent card title.
+    receive(dict(data, conversationId='child-title', parentConversationId='parent-1',
+                 conversationTitle='子智能体标题'), 'tool_start', '--event', 'PreToolUse',
+            session_id='antigravity:parent-1', title=None)
     # The same parent-field convention works for every native harness, not just agy.
     receive(dict(data, session_id='sub-6', parentSessionId='parent-2'),
             'tool_start', '--agent', 'codex', session_id='codex:parent-2')

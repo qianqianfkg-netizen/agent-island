@@ -166,6 +166,23 @@ assert.equal(records.filter(e => e.session_id === 'dsh:abc').length, before,
 emit('turn/start'); emit('turn/end', {reason:{kind:'completed'}})
 await flush()
 assert.equal(latest('abc').event, 'done')
+// A child's interrupted turn/end or disposal must not close the active parent card.
+emit('turn/start')
+const child2 = {header:{id:'child-2', cwd:'/tmp/foo', parentSession:'abc', origin:'subagent'}}
+handlers.get('session/created')?.(child2)
+const mark = records.length
+handlers.get('session/event')(child2, {type:'turn/end', data:{reason:{kind:'interrupted'}}})
+handlers.get('session/disposed')(child2)
+await flush()
+assert.equal(records.slice(mark).some(e => e.session_id === 'dsh:abc' && ['done','session_end'].includes(e.event)), false,
+  'child termination must not close parent card')
+assert.equal(latest('abc').event, 'working')
+handlers.get('session/event')(child2, {type:'tool/call', data:{name:'bash'}})
+await flush()
+assert.equal(latest('abc').event, 'tool_start')
+complete()
+await flush()
+assert.equal(latest('abc').event, 'done')
 dispose()
 process.env.__CFBundleIdentifier = 'com.deepseek.dsh'
 const stop = apply(ctx)

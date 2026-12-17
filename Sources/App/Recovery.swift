@@ -71,7 +71,14 @@ enum Recovery {
                 let body = row["payload"] as? JSON ?? row
                 let kind = (body["type"] as? String ?? row["hookEventName"] as? String ?? "").lowercased()
                 if ["task_complete","turn_aborted","turn_end","stop","error","finish","session_end"].contains(kind) { return }
-                if ["task_started","turn_started","preinvocation","pretooluse","user_input","tool_call","function_call"].contains(kind) {
+                // Antigravity's PLANNER_RESPONSE is terminal only when DONE with no tool
+                // calls; running/pending or pending tool calls mean an active round.
+                if kind == "planner_response" {
+                    let calls = body["tool_calls"] as? [Any]
+                    let status = (body["status"] as? String)?.lowercased()
+                    if (calls?.isEmpty ?? true) && status != "running" && status != "pending" { return }
+                }
+                if ["task_started","turn_started","preinvocation","pretooluse","user_input","tool_call","function_call","planner_response"].contains(kind) {
                     var e = Event(agent: agent, id: id, event: .working)
                     e.ts = nil; e.workspace = body["cwd"] as? String
                     if let found = anchor?(row) { e.host_app = found.host; e.pid = found.pid }

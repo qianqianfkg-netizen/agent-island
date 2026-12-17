@@ -35,7 +35,7 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
           !(agent == .claude && raw["cursor_version"] != nil) else { return nil }
     // Any harness can emit one hook payload per subagent, carrying its own id plus a
     // parent/root id. A subagent is part of the parent turn, not a separate task.
-    // Prefer the immediate parent, then the root; skip empty, oversized or self-referential
+    // Prefer the root, then the immediate parent; skip empty, oversized or self-referential
     // values so one malformed field cannot defeat the fallback. An explicit depth/origin
     // marker that says "root" also disables folding.
     var markedRoot = false
@@ -47,10 +47,10 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     if let origin = text(raw["origin"], raw["sessionOrigin"]), origin.lowercased() != "subagent" { markedRoot = true }
     var parentID: String?
     if !markedRoot {
-        for value in [raw["parentConversationId"], raw["parent_conversation_id"],
-                      raw["parentSessionId"], raw["parent_session_id"],
-                      raw["rootConversationId"], raw["root_conversation_id"],
-                      raw["rootSessionId"], raw["root_session_id"]] {
+        for value in [raw["rootConversationId"], raw["root_conversation_id"],
+                      raw["rootSessionId"], raw["root_session_id"],
+                      raw["parentConversationId"], raw["parent_conversation_id"],
+                      raw["parentSessionId"], raw["parent_session_id"]] {
             if let candidate = text(value), !candidate.isEmpty, candidate.utf8.count <= 480, candidate != ownID {
                 parentID = candidate
                 break
@@ -95,6 +95,9 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
         guard let mapped = Event.Kind(rawValue: name) else { return nil }
         kind = mapped
     }
+    // A child's normal completion or exit must not finish or archive the parent card;
+    // its errors and activity still roll up to the parent session.
+    if parentID != nil, kind == .done || kind == .session_end { return nil }
     var e = Event(agent: agent, id: id, event: kind)
     e.ts = started
     e.session_id = e.key
@@ -102,7 +105,7 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     e.workspace = text(agent == .antigravity ? workspace : nil, raw["cwd"], workspace, (raw["workspace_roots"] as? [String])?.first, raw["workspace"]) ?? ""
     e.tool = short(tool)
     e.call_id = text(call?["id"], raw["tool_use_id"], raw["call_id"])
-    e.title = short(text(agent == .antigravity ? raw["conversationTitle"] : nil, raw["title"], raw["_title"]))
+    e.title = parentID != nil ? nil : short(text(agent == .antigravity ? raw["conversationTitle"] : nil, raw["title"], raw["_title"]))
     let path = text(args?["Path"], args?["file_path"], args?["path"])
     let command = text(args?["CommandLine"], args?["command"])?.split(whereSeparator: \.isWhitespace).first.map(String.init)
     // Only known executable names: even the first token may be a secret assignment.

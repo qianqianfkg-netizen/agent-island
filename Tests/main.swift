@@ -463,6 +463,34 @@ func testSetup() throws {
         check(recovered.session_id, id); check(recovered.host_app, host); check(recovered.pid, getpid())
         precondition(!events.contains { $0.agent == .antigravity && $0.session_id == "sub" })
     }
+    func agyRoot(_ name: String, _ lines: [String]) throws -> [Event] {
+        let root = home + "/" + name
+        let path = root + "/.gemini/antigravity/brain/agy" + transcript
+        try write(URL(fileURLWithPath: path), Data((lines.joined(separator: "\n") + "\n").utf8))
+        return Recovery.snapshot(root: root, timeout: 1800, hosts: [desktop: getpid()]).map { $0.0 }
+            .filter { $0.agent == .antigravity && $0.session_id == "agy" }
+    }
+    // A completed Antigravity turn (DONE with no tool calls) is not an active round.
+    check(try agyRoot("recovery-done", [
+        "{\"type\":\"USER_INPUT\"}",
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\"}"
+    ]).count, 0)
+    check(try agyRoot("recovery-done-empty", [
+        "{\"type\":\"USER_INPUT\"}",
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[]}"
+    ]).count, 0)
+    // A tool-running turn has non-empty tool_calls and must recover as working.
+    let toolRound = try agyRoot("recovery-tools", [
+        "{\"type\":\"USER_INPUT\"}",
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\"}]}",
+        "{\"type\":\"GENERIC\"}"
+    ])
+    check(toolRound.count, 1); check(toolRound[0].event, .working)
+    // A streaming PLANNER_RESPONSE (RUNNING, no tool calls yet) is still active.
+    let streaming = try agyRoot("recovery-streaming", [
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"RUNNING\"}"
+    ])
+    check(streaming.count, 1); check(streaming[0].event, .working)
 }
 try testSetup()
 print("Store tests passed")
