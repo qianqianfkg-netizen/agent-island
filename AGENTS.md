@@ -17,5 +17,3 @@ macOS 14+ 原生菜单栏 AI Agent 状态监控岛（纯 Swift + AppKit/SwiftUI�
 ```sh
 SWIFTPM_FLAGS=--disable-sandbox ./check.sh
 ```
-
-> 属于 `lightweight` 档工具项目，豁免多层架构外部 Lint；单文件仍保持简洁，避免无故膨胀。
