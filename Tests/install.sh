@@ -7,9 +7,10 @@ trap 'case "$(realpath "$HOME")" in /private/tmp/island-install.????????) rm -rf
 mkdir -p "$HOME/.gemini/config" "$HOME/.claude"
 printf '%s\n' '{"keep":{"enabled":false}}' > "$HOME/.gemini/config/hooks.json"
 printf '%s\n' '{"statusLine":{"type":"command","command":"echo mine"}}' > "$HOME/.claude/settings.json"
-./install.sh install antigravity claude opencode
+./install.sh install antigravity claude opencode pi
 test -x "$HOME/.notch-island/bin/notch-island-hook"
 test -f "$HOME/.config/opencode/plugins/agent-island.js"
+test -f "$HOME/.pi/agent/extensions/agent-island.js"
 test ! -e "$HOME/.codex/hooks.json"
 ./install.sh install
 test -x "$HOME/.notch-island/bin/notch-island-hook"
@@ -23,5 +24,6 @@ cmp "$HOME/.claude/settings.json" "$HOME/.claude/settings.json.bak-agent-island"
 test ! -L "$HOME/.notch-island/bin/notch-island-hook"
 test ! -e "$HOME/Applications/Agent Island.app"
 test ! -e "$HOME/.config/opencode/plugins/agent-island.js"
+test ! -e "$HOME/.pi/agent/extensions/agent-island.js"
 test ! -e "$HOME/.codex/hooks.json"
 echo 'Staged installation, registration and rollback passed'

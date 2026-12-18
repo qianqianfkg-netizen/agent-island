@@ -23,7 +23,7 @@ remove_app() {
     rm -rf -- "${1:?}"
 }
 validate() {
-    case "$1" in antigravity|claude|codex|cursor|gemini|copilot|opencode|dsh) :;; *) fail "Unknown agent: $1";; esac
+    case "$1" in antigravity|claude|codex|cursor|gemini|copilot|opencode|pi|dsh) :;; *) fail "Unknown agent: $1";; esac
 }
 build() {
     swift build -c release -q ${SWIFTPM_FLAGS:-}
@@ -37,7 +37,7 @@ build() {
     cp "$bin/notch-island-hook" "$out/Contents/Helpers/"
     cp Info.plist "$out/Contents/"
     cp LICENSE "$out/Contents/Resources/"
-    cp -R integrations/dsh-agent-island integrations/opencode "$out/Contents/Resources/integrations/"
+    cp -R integrations/dsh-agent-island integrations/opencode integrations/pi "$out/Contents/Resources/integrations/"
     touch "$out/Contents/Resources/agent-island.install"
     codesign --force --sign - "$out/Contents/Helpers/notch-island-hook"
     codesign --force --sign - "$out"
@@ -107,7 +107,7 @@ case "$mode" in
         owned "$app"
         "$cli" --check-dsh
         if ! $stage_only; then "$cli" --login off; "$cli" --stop; fi
-        for agent in antigravity claude codex cursor gemini copilot opencode; do
+        for agent in antigravity claude codex cursor gemini copilot opencode pi; do
             if [ -f "$base/install/$agent.json" ]; then "$cli" --disconnect "$agent"; fi
         done
         if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then unlink "$link"; fi

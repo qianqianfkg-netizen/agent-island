@@ -73,6 +73,7 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
         return value != nil && !(value is NSNull)
     }
     let hasError = nonemptyError(raw["error"]) || nonemptyError(toolError)
+    let isToolError = (raw["isError"] as? Bool == true) || (raw["is_error"] as? Bool == true)
     let nameLower = name.lowercased()
     let kind: Event.Kind
     switch nameLower {
@@ -112,8 +113,8 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     let safe = ["git", "make", "swift", "xcodebuild", "npm", "pnpm", "cargo", "go", "pytest", "node", "python3"]
     let executable = command.flatMap { safe.contains($0) ? $0 : nil }
     if kind == .error { e.summary = "执行出错，请在原应用查看" }
-    else if kind == .tool_end && (hasError || nameLower == "posttoolusefailure") { e.summary = "工具执行失败" }
-    else { e.summary = short(text(path.map { ($0 as NSString).lastPathComponent }, executable, args?["ToolName"])) }
+    else if kind == .tool_end && (hasError || isToolError || nameLower == "posttoolusefailure") { e.summary = "工具执行失败" }
+    else { e.summary = short(text(raw["summary"], path.map { ($0 as NSString).lastPathComponent }, executable, args?["ToolName"])) }
     let origin = option("--parent").flatMap(Int32.init) ?? getppid()
     let parent = terminalInfo(from: origin)
     e.pid = (raw["pid"] as? Int32) ?? parent.pid ?? origin

@@ -8,7 +8,7 @@ macOS 14+ 原生灵动岛状态监控：主屏顶部三个数字汇总**运行�
 
 ## 界面预览
 
-| 收起态（3 个数字） | 展开态（8 款 Agent 同屏） |
+| 收起态（3 个数字） | 展开态（多款 Agent 同屏） |
 | :---: | :---: |
 | ![收起态](docs/assets/compact.png) | ![展开态](docs/assets/detail.png) |
 
@@ -26,6 +26,7 @@ macOS 14+ 原生灵动岛状态监控：主屏顶部三个数字汇总**运行�
 | Gemini CLI | `~/.gemini/settings.json` | 隔离测试通过 |
 | GitHub Copilot CLI | `~/.copilot/hooks/agent-island.json` | 实验性；字段随 CLI 版本变化 |
 | OpenCode | `~/.config/opencode/plugins/agent-island.js` | 隔离测试通过 |
+| Pi | `~/.pi/agent/extensions/agent-island.js` | 隔离测试通过 |
 
 ## 安装与接入
 
@@ -35,7 +36,7 @@ macOS 14+ 原生灵动岛状态监控：主屏顶部三个数字汇总**运行�
 git clone https://github.com/qianqianfkg-netizen/agent-island.git && cd agent-island
 ./install.sh                         # 编译、安装、启动；不改 Agent 配置，不设登录项
 ./install.sh install --login antigravity dsh
-./install.sh connect claude codex cursor gemini copilot opencode
+./install.sh connect claude codex cursor gemini copilot opencode pi
 ./install.sh connect antigravity
 ./install.sh connect dsh             # 备份 desktop 配置，打印本地插件目录
 ```

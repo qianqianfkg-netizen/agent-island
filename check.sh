@@ -11,3 +11,4 @@ swift build -c release -q ${SWIFTPM_FLAGS:-}
 bin=$(swift build -c release --show-bin-path ${SWIFTPM_FLAGS:-})
 NOTCH_ISLAND_SOCKET="$tmp/hook.sock" /usr/bin/python3 Tests/hook.py "$bin/notch-island-hook"
 NOTCH_ISLAND_SOCKET="$tmp/dsh.sock" node Tests/dsh.mjs
+NOTCH_ISLAND_SOCKET="$tmp/pi.sock" node Tests/pi.mjs "$bin/notch-island-hook"

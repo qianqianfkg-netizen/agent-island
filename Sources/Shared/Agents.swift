@@ -1,7 +1,7 @@
 import Foundation
 
 package enum Agent: String, Codable, CaseIterable {
-    case dsh, antigravity, claude, codex, cursor, gemini, copilot, opencode
+    case dsh, antigravity, claude, codex, cursor, gemini, copilot, opencode, pi
 }
 
 package struct Event: Codable {

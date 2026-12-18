@@ -345,7 +345,8 @@ func testSetup() throws {
         check(reg.connected(agent), false)
         precondition(!fm.fileExists(atPath: file.path))
         let original = Data("{\"other\":1,\"hooks\":{\"Stop\":[{\"command\":\"keep\"}]}}\n".utf8)
-        if agent != .opencode { try write(file, original) }
+        let verbatim = agent == .opencode || agent == .pi
+        if !verbatim { try write(file, original) }
         if agent == .dsh {
             _ = try reg.prepareDSH()
             check(try Data(contentsOf: file), original)
@@ -366,7 +367,7 @@ func testSetup() throws {
             check(hooks["userPromptSubmitted"]?.count, 1)
             precondition((hooks["notification"]?.first?["bash"] as? String)?.contains("--event notification ") == true)
         }
-        if agent != .opencode {
+        if !verbatim {
             check(try Data(contentsOf: URL(fileURLWithPath: file.path + ".bak-agent-island")), original)
             precondition(String(decoding: first, as: UTF8.self).contains("keep"))
         }
@@ -390,7 +391,7 @@ func testSetup() throws {
         }
         try reg.change(agent, remove: true)
         check(reg.connected(agent), false)
-        if agent == .opencode { precondition(!fm.fileExists(atPath: file.path)) }
+        if verbatim { precondition(!fm.fileExists(atPath: file.path)) }
         else if agent == .claude {
             let json = String(decoding: try Data(contentsOf: file), as: UTF8.self)
             precondition(json.contains("keep-this-too") && !json.contains("notch-island-hook"))

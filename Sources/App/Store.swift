@@ -29,7 +29,7 @@ struct Session: Identifiable {
     var generation: UInt64 = 0
 
     var project: String {
-        if agent != .antigravity && agent != .dsh, let title { return title }
+        if agent != .antigravity && agent != .dsh && agent != .pi, let title { return title }
         if let name = agyInfo?.project { return name }
         if let url = URL(string: workspace), url.isFileURL { return url.lastPathComponent }
         return (workspace as NSString).lastPathComponent
@@ -38,7 +38,7 @@ struct Session: Identifiable {
     var chatTitle: String? {
         switch agent {
         case .antigravity: agyInfo?.title ?? title
-        case .dsh: title
+        case .dsh, .pi: title
         default: nil
         }
     }

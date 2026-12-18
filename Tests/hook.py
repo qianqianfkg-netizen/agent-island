@@ -120,8 +120,24 @@ with socket.socket(socket.AF_UNIX) as server:
     receive(dict(sessionId='cli',hook_event_name='Notification',notification_type='elicitation_dialog'),
             'pending','--agent','copilot','--event','notification')
     receive(dict(data,toolCall=dict(name='run_command',args={'CommandLine':'API_TOKEN=SECRET npm test'})), 'tool_start')
-    for agent,name,kind in [('cursor','sessionStart','session_start'),('copilot','Notification','pending'),('codex','Stop','done'),('claude','PermissionRequest','pending'),('gemini','BeforeTool','tool_start'),('opencode','sessionEnd','session_end')]:
+    for agent,name,kind in [('cursor','sessionStart','session_start'),('copilot','Notification','pending'),('codex','Stop','done'),('claude','PermissionRequest','pending'),('gemini','BeforeTool','tool_start'),('opencode','sessionEnd','session_end'),('pi','tool_end','tool_end')]:
         receive(dict(session_id='1',hook_event_name=name,notification_type='permission_prompt'),kind,'--agent',agent)
+    # Pi extension payloads: passive tool/error/prompt mapping and bounded summary fields.
+    receive(dict(session_id='p1',cwd='/tmp/pi',tool='bash',call_id='c1',tool_input={'command':'git status'}),
+            'tool_start','--agent','pi','--event','tool_start',session_id='pi:p1',tool='bash',call_id='c1',summary='git')
+    receive(dict(session_id='p1',cwd='/tmp/pi',tool='bash',call_id='c1',tool_input={'command':'API_TOKEN=SECRET npm test'}),
+            'tool_start','--agent','pi','--event','tool_start',summary=None)
+    receive(dict(session_id='p1',cwd='/tmp/pi',tool='read',call_id='c2',tool_input={'path':'/tmp/a/secret.txt'}),
+            'tool_start','--agent','pi','--event','tool_start',summary='secret.txt')
+    receive(dict(session_id='p1',cwd='/tmp/pi',tool='bash',call_id='c1',isError=True),
+            'tool_end','--agent','pi','--event','tool_end',call_id='c1',summary='工具执行失败')
+    receive(dict(session_id='p1',cwd='/tmp/pi',tool='bash',call_id='c1',isError=False),
+            'tool_end','--agent','pi','--event','tool_end',summary=None)
+    receive(dict(session_id='p1',cwd='/tmp/pi',summary='等待确认',title='任务甲'),
+            'pending','--agent','pi','--event','pending',summary='等待确认',title='任务甲')
+    receive(dict(session_id='p1',cwd='/tmp/pi',root_session_id='parent-9',tool='read',tool_input={'path':'/tmp/a/x'}),
+            'tool_start','--agent','pi','--event','tool_start',session_id='pi:parent-9')
+    receive_none(dict(session_id='p1',cwd='/tmp/pi',root_session_id='parent-9'),'--agent','pi','--event','done')
     show('connected', [receive(data,'tool_start') for _ in range(50)])
     payload = json.dumps(dict(data,hookEventName='PostToolUse',error='SECRET',toolCall=dict(name='write_file',args={'content':'SECRET'+'a'*65536}))).encode()
     with open_input() as proc, server.accept()[0] as client:

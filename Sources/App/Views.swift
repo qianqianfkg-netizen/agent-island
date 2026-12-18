@@ -11,7 +11,7 @@ extension Agent {
         case .dsh: AnyShapeStyle(Color(red: 0.34, green: 0.55, blue: 1))
         case .claude: AnyShapeStyle(Color(red: 0.92, green: 0.53, blue: 0.38))
         case .gemini: AnyShapeStyle(LinearGradient(colors: [.pink, .purple, .blue, .cyan], startPoint: .topTrailing, endPoint: .bottomLeading))
-        case .codex, .cursor, .copilot, .opencode: AnyShapeStyle(Color.white.opacity(0.94))
+        case .codex, .cursor, .copilot, .opencode, .pi: AnyShapeStyle(Color.white.opacity(0.94))
         }
     }
 
@@ -25,6 +25,7 @@ extension Agent {
         case .cursor: "Cursor"
         case .copilot: "GitHub Copilot CLI"
         case .opencode: "OpenCode"
+        case .pi: "Pi"
         }
     }
 }

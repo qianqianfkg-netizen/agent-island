@@ -31,10 +31,10 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         send('dsh','working',2147483647); send('codex','working',2147483647)
         send('antigravity','pending',2147483647); send('claude','done',2147483647)
         send('gemini','working',2147483647); send('cursor','done',2147483647)
-        send('copilot','working',2147483647); send('opencode','done',2147483647)
+        send('copilot','working',2147483647); send('opencode','done',2147483647); send('pi','working',2147483647)
         time.sleep(.4)
-        snap(False,'true [4, 1, 3]','detail')
-        for agent in ['dsh','codex','antigravity','claude','gemini','cursor','copilot','opencode']:
+        snap(False,'true [5, 1, 3]','detail')
+        for agent in ['dsh','codex','antigravity','claude','gemini','cursor','copilot','opencode','pi']:
             send(agent,'session_end')
         time.sleep(.3)
         app.send_signal(signal.SIGHUP)

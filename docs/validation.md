@@ -20,7 +20,7 @@
 - `approval/asked` 和 `approval/decided` 按会话、请求 ID 配对，不进入审批决策链；`user-questions/request` 前置观察并原样返回 `next()`。到下一轮事件循环仍未结束才提示，避免自动拒绝误响。并发工具结果不清等待；最后一项结束才恢复运行。重启前已错过的请求不会回放。验收：同一项目开启两个命名会话，让一个等待审批、另一个继续运行，核对计数为 `[1,1,0]`，再在 DSH 处理审批并核对恢复。
 - DSH 传输：单调毫秒时间戳，UTF-8 含换行最多 8192 字节；内存最多等待 64 条，超限丢最旧，逐条异步发送，Socket `unref`，400 ms 空闲超时并非硬实时。`tool/result` 失败不影响后续完成；`agent/error` 保留失败标记至下一轮或会话结束，`turn/end` 的 error、max-tokens、blocked 也报错。仅 Electron 或桌面 bundle ID 判为桌面，profile 名不作依据。接入仍由插件管理器确认。
 - [Copilot 官方事件表及输入示例](https://docs.github.com/en/copilot/reference/hooks-reference#notification-hook) 区分配置键 `notification` 和输入 `hook_event_name: "Notification"`，因此注册保持小写；两种入口均有断言。
-- Claude、Codex、Gemini CLI、Cursor、[Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference) 使用对应 JSON 格式；OpenCode 在自己的 JS 运行时异步启动 Swift CLI。使用默认用户目录和 desktop profile，不读取自定义配置覆盖。接入按 Agent 独立执行，失败不回滚先前成功项；可单独断开。拒绝不兼容 JSON、同名冲突或不安全目标。收据保存在 `~/.notch-island/install`。恢复备份使用内容哈希，后续改动优先保留。备份和用户偏好不会被自动抹掉。
+- Claude、Codex、Gemini CLI、Cursor、[Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference) 使用对应 JSON 格式；OpenCode 与 Pi 在各自的 JS 运行时异步启动 Swift CLI。Pi 扩展写入 `~/.pi/agent/extensions/agent-island.js`，被动订阅 `agent_start/tool_execution_start/tool_execution_end/agent_settled/ui_prompt_start/ui_prompt_end/session_shutdown`，空会话启动不上报，`ui_prompt_*` 只表示扩展阻塞对话框而非审批；子智能体经 `PI_SUBAGENT_PARENT_SESSION` 折叠到父卡片，退出时等待最后一条 `session_end` 送达。使用默认用户目录和 desktop profile，不读取自定义配置覆盖。接入按 Agent 独立执行，失败不回滚先前成功项；可单独断开。拒绝不兼容 JSON、同名冲突或不安全目标。收据保存在 `~/.notch-island/install`。恢复备份使用内容哈希，后续改动优先保留。备份和用户偏好不会被自动抹掉。
 
 ## 2026-12-13 P1/P2 隔离回归
 

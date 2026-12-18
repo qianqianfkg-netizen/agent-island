@@ -59,20 +59,21 @@ struct Registry {
         case .gemini: path = ".gemini/settings.json"
         case .copilot: path = ".copilot/hooks/agent-island.json"
         case .opencode: path = ".config/opencode/plugins/agent-island.js"
+        case .pi: path = ".pi/agent/extensions/agent-island.js"
         }
         return URL(fileURLWithPath: root + "/" + path)
     }
     func installed(_ a: Agent) -> Bool {
-        let bins = ["/opt/homebrew/bin", "/usr/local/bin", root + "/.local/bin", root + "/.bun/bin", root + "/.opencode/bin"]
+        let bins = ["/opt/homebrew/bin", "/usr/local/bin", root + "/.local/bin", root + "/.bun/bin", root + "/.opencode/bin", root + "/.pi/agent/bin"]
         if bins.contains(where: { fm.isExecutableFile(atPath: $0 + "/" + a.cli) }) { return true }
         let dir = config(a).deletingLastPathComponent()
         if a == .gemini { return fm.fileExists(atPath: config(a).path) }
         if a == .antigravity { return fm.fileExists(atPath: root + "/.gemini/antigravity") }
-        return fm.fileExists(atPath: (a == .copilot || a == .opencode ? dir.deletingLastPathComponent() : dir).path)
+        return fm.fileExists(atPath: (a == .copilot || a == .opencode || a == .pi ? dir.deletingLastPathComponent() : dir).path)
     }
     func connected(_ a: Agent) -> Bool {
         guard let bytes = try? read(config(a)) else { return false }
-        if a == .opencode { return bytes == (try? pluginBytes()) }
+        if a == .opencode || a == .pi { return bytes == (try? pluginBytes(a)) }
         guard let json = try? JSONSerialization.jsonObject(with: bytes) as? JSON else { return false }
         if a == .dsh { return (json["dependencies"] as? JSON)?[plugin] != nil }
         if a == .antigravity { return (json[key] as? NSDictionary)?.isEqual(to: definition()) == true }
@@ -81,7 +82,7 @@ struct Registry {
             (hooks[name] as? [NSDictionary])?.contains { $0.isEqual(to: handler(a, name)) } == true
         }
     }
-    private func pluginBytes() throws -> Data { try Data(contentsOf: extensions.appendingPathComponent("opencode/notch-island.js")) }
+    private func pluginBytes(_ a: Agent = .opencode) throws -> Data { try Data(contentsOf: extensions.appendingPathComponent(a == .pi ? "pi/agent-island.js" : "opencode/notch-island.js")) }
     private func handler(_ a: Agent, _ event: String) -> JSON {
         let bin = "\"$HOME/.notch-island/bin/notch-island-hook\""
         // A shell builtin skips even dyld startup on a cleanly stopped island.
@@ -195,7 +196,7 @@ struct Registry {
                         restored = original
                     } else { restored = nil }
                 } else {
-                    guard a != .opencode else { throw SetupError("插件已被手动修改，未删除") }
+                    guard a != .opencode && a != .pi else { throw SetupError("插件已被手动修改，未删除") }
                     restored = try merge(existing, agent: a, remove: true)
                     _ = try backup(file, existing)
                 }
@@ -211,8 +212,9 @@ struct Registry {
         if let existing, String(decoding: existing, as: UTF8.self).contains("notch-island-hook") {
             throw SetupError("检测到已有 Notch Island 探针，请先使用原安装工具断开，避免重复上报")
         }
-        if a == .opencode && existing != nil { throw SetupError("同名插件已存在，未覆盖") }
-        let output = try a == .opencode ? pluginBytes() : merge(existing, agent: a, remove: false)
+        let verbatim = a == .opencode || a == .pi
+        if verbatim && existing != nil { throw SetupError("同名插件已存在，未覆盖") }
+        let output = try verbatim ? pluginBytes(a) : merge(existing, agent: a, remove: false)
         for dir in [file, marker] { try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
         let copy = try existing.map { try backup(file, $0) }
         let record = Receipt(backup: copy?.path, original: existing.map(hash), installed: hash(output))
