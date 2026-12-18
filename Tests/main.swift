@@ -43,7 +43,7 @@ testDSHLabels()
 @MainActor func testLogos() {
     for agent in Agent.allCases {
         let image = agentLogo(agent.rawValue)
-        precondition(image?.isValid == true && image?.isTemplate == true, agent.rawValue)
+        precondition(image?.isValid == true && image?.isTemplate == (agent != .pi), agent.rawValue)
     }
 }
 MainActor.assumeIsolated { testLogos() }

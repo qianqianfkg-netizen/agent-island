@@ -106,7 +106,7 @@ struct IslandView: View {
             Button { select(s) } label: {
                 HStack(spacing: 11) {
                     Group {
-                        if let logo = agentLogo(s.agent.rawValue) { Image(nsImage: logo).resizable().scaledToFit() }
+                        if let logo = agentLogo(s.agent.rawValue) { Image(nsImage: logo).renderingMode(s.agent == .pi ? .original : .template).resizable().scaledToFit() }
                         else { Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 18)) }
                     }.frame(width: 22, height: 22).foregroundStyle(s.agent.logoStyle).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
