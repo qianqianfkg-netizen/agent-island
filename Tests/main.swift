@@ -358,6 +358,12 @@ func testSetup() throws {
         try reg.change(agent, remove: false)
         check(try Data(contentsOf: file), first)
         precondition(reg.connected(agent), agent.rawValue)
+        if agent == .codex {
+            let obj = try JSONSerialization.jsonObject(with: first) as! Registry.JSON
+            let hooks = obj["hooks"] as! [String: [Registry.JSON]]
+            check(hooks["Interrupt"]?.count, 1)
+            precondition((hooks["Interrupt"]?.first?["hooks"] as? [Registry.JSON])?.first?["command"] as? String != nil)
+        }
         if agent == .copilot {
             let obj = try JSONSerialization.jsonObject(with: first) as! Registry.JSON
             let hooks = obj["hooks"] as! [String: [Registry.JSON]]
@@ -409,15 +415,17 @@ func testSetup() throws {
     let today = formatter.string(from: Date())
     let codexDir = home + "/.codex/sessions/\(today)/"
     try fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
-    let liveCodex = codexDir + "rollout-live.jsonl"
-    try write(URL(fileURLWithPath: liveCodex), Data("{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"\(home)\"}}\n{\"payload\":{\"type\":\"task_started\"}}\n".utf8))
     let running = Process()
     running.executableURL = URL(fileURLWithPath: "/bin/sh")
     running.arguments = ["-c", "cd \(home) && exec /bin/sleep 60"]
     try running.run()
     usleep(100_000)
     defer { running.terminate() }
-    try write(URL(fileURLWithPath: codexDir + "rollout-\(UUID()).jsonl"), Data("{\"payload\":{\"type\":\"task_started\"}}\n".utf8))
+    let activeCodex = UUID().uuidString
+    try write(URL(fileURLWithPath: codexDir + "rollout-active-\(activeCodex).jsonl"),
+              Data("{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"\(home)\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n".utf8))
+    try write(URL(fileURLWithPath: codexDir + "rollout-done-\(UUID()).jsonl"),
+              Data("{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"\(home)\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n".utf8))
     let claude = home + "/.claude/sessions/", brain = home + "/.gemini/antigravity/brain/"
     let transcript = "/.system_generated/logs/transcript.jsonl"
     let active = Data("{\"type\":\"USER_INPUT\"}\n".utf8)
@@ -454,7 +462,9 @@ func testSetup() throws {
     check(recoveredAgents.contains(.codex), true)
     let codexCard = snapshot([:]).first { $0.agent == .codex }
     precondition(codexCard != nil)
-    check(kill(codexCard!.pid ?? 0, 0), 0)
+    check(codexCard!.session_id, activeCodex)
+    check(codexCard!.pid, running.processIdentifier)
+    check(codexCard!.workspace, home)
     check(snapshot([desktop: Int32.max]).count, 2)
     for (host, id) in [(desktop, "z"), (ide, "ide")] {
         let events = snapshot([host: getpid()])
@@ -494,4 +504,58 @@ func testSetup() throws {
     check(streaming.count, 1); check(streaming[0].event, .working)
 }
 try testSetup()
+
+func testCodexRecovery() throws {
+    precondition(home.hasPrefix("/tmp/island-check."))
+    let fm = FileManager.default
+    let root = home + "/codex-recovery"
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy/MM/dd"
+    let dir = root + "/.codex/sessions/" + formatter.string(from: Date()) + "/"
+    try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    func write(_ name: String, _ lines: [String]) throws -> String {
+        let path = dir + name
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: URL(fileURLWithPath: path))
+        return path
+    }
+    let running = Process()
+    running.executableURL = URL(fileURLWithPath: "/bin/sh")
+    running.arguments = ["-c", "cd \(root) && exec /bin/sleep 60"]
+    try running.run()
+    usleep(100_000)
+    defer { running.terminate() }
+    // Real Codex rollouts keep session metadata and task_started near the start, then append
+    // far more than 64 KiB of activity. Recovery must find the active turn without reading
+    // unbounded history, and anchor it through the session_meta cwd (task_started has no cwd).
+    let big = String(repeating: "x", count: 140000)
+    let active = UUID().uuidString
+    _ = try write("rollout-active-\(active).jsonl", [
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"\(active)\",\"cwd\":\"\(root)\"}}",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"output\":\"\(big)\"}}",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}"
+    ])
+    let done = UUID().uuidString
+    _ = try write("rollout-done-\(done).jsonl", [
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"\(done)\",\"cwd\":\"\(root)\"}}",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"output\":\"\(big)\"}}",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}"
+    ])
+    // An active rollout whose recorded cwd has no live process must stay retired.
+    let ghost = UUID().uuidString
+    _ = try write("rollout-ghost-\(ghost).jsonl", [
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"\(ghost)\",\"cwd\":\"\(root)/missing\"}}",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"output\":\"\(big)\"}}"
+    ])
+    let events = Recovery.snapshot(root: root, timeout: 1800, hosts: [:]).map { $0.0 }
+    let recovered = events.filter { $0.agent == .codex }
+    check(recovered.count, 1)
+    check(recovered[0].session_id, active)
+    check(recovered[0].workspace, root)
+    check(recovered[0].pid, running.processIdentifier)
+    check(recovered[0].event, .working)
+}
+try testCodexRecovery()
 print("Store tests passed")

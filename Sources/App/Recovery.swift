@@ -97,15 +97,24 @@ enum Recovery {
                 log(brain + id + "/.system_generated/logs/transcript.jsonl", agent: .antigravity, id: id, host: host, pid: pid)
             }
         }
-        // A fresh transcript alone does not prove a live Codex session. Anchor recovery to a
-        // process whose cwd matches the rollout; otherwise a killed CLI can resurface as a
-        // "running" ghost card that hover-time PID checks cannot retire.
-        func liveCodex(_ row: JSON) -> (host: String, pid: Int32)? {
+        // Codex rollouts put session_meta (cwd) and task_started near the start, then append
+        // far more than the 64 KiB tail during a long turn. Read a bounded head + tail so an
+        // active long session is not missed, and anchor it to a live process whose cwd matches
+        // the rollout's recorded cwd. Otherwise a killed CLI can resurface as a ghost card.
+        let codexTerminals: Set<String> = ["task_complete","turn_aborted","turn_end","stop","error","finish","session_end"]
+        let codexActive: Set<String> = ["task_started","turn_started","preinvocation","pretooluse","user_input","tool_call","function_call",
+                                        "item_completed","token_count","custom_tool_call","custom_tool_call_output"]
+        func codexRows(_ file: FileHandle, from start: UInt64, count: Int, dropFirst: Bool, dropLast: Bool) -> [JSON] {
+            guard (try? file.seek(toOffset: start)) != nil else { return [] }
+            var data = file.readData(ofLength: count)
+            if dropFirst, let nl = data.firstIndex(of: 10) { data = data[data.index(after: nl)...] }
+            if dropLast, let nl = data.lastIndex(of: 10) { data = data[..<nl] }
+            return data.split(separator: 10).compactMap { json(Data($0)) }
+        }
+        func codexCwd(_ row: JSON) -> String? {
             let body = row["payload"] as? JSON ?? row
-            guard let cwd = body["cwd"] as? String, !cwd.isEmpty,
-                  let pid = runningPID(in: cwd), pid > 1,
-                  let host = terminalInfo(from: pid).host else { return nil }
-            return (host, pid)
+            guard let cwd = body["cwd"] as? String, !cwd.isEmpty else { return nil }
+            return cwd
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy/MM/dd"
@@ -113,8 +122,31 @@ enum Recovery {
             let dir = root + "/.codex/sessions/" + formatter.string(from: day) + "/"
             for name in names(dir).sorted(by: >).prefix(64) where name.hasSuffix(".jsonl") {
                 let id = String(name.dropLast(6).suffix(36))
-                guard UUID(uuidString: id) != nil else { continue }
-                log(dir + name, agent: .codex, id: id, anchor: liveCodex)
+                guard UUID(uuidString: id) != nil, let date = recent(dir + name),
+                      let file = FileHandle(forReadingAtPath: dir + name) else { continue }
+                defer { try? file.close() }
+                guard let size = try? file.seekToEnd() else { continue }
+                let rows: [JSON]
+                if size <= 131072 {
+                    rows = codexRows(file, from: 0, count: Int(size), dropFirst: false, dropLast: false)
+                } else {
+                    let head = codexRows(file, from: 0, count: 65536, dropFirst: false, dropLast: true)
+                    let tail = codexRows(file, from: size - 65536, count: 65536, dropFirst: true, dropLast: false)
+                    rows = head + tail
+                }
+                var cwd: String?
+                var active = false
+                for row in rows {
+                    if cwd == nil { cwd = codexCwd(row) }
+                    let body = row["payload"] as? JSON ?? row
+                    let kind = (body["type"] as? String ?? row["hookEventName"] as? String ?? "").lowercased()
+                    if codexTerminals.contains(kind) { active = false }
+                    else if codexActive.contains(kind) { active = true }
+                }
+                guard active, let cwd, let pid = runningPID(in: cwd), pid > 1 else { continue }
+                var e = Event(agent: .codex, id: id, event: .working)
+                e.ts = nil; e.workspace = cwd; e.host_app = terminalInfo(from: pid).host; e.pid = pid
+                result.append((e, date))
             }
         }
         return result

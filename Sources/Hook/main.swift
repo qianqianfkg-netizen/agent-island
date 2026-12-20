@@ -66,7 +66,7 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     }
     let args = object(call?["args"]) ?? object(raw["tool_input"]) ?? object(raw["toolInput"]) ?? object(raw["toolArgs"])
     let tool = text(call?["name"], raw["tool_name"], raw["toolName"], raw["tool"])
-    let toolError = object(raw["tool_result"])?["error"]
+    let toolError = object(raw["tool_result"])?["error"] ?? object(raw["tool_response"])?["error"]
     // Antigravity's Stop payload always carries `error`; an empty string means success.
     func nonemptyError(_ value: Any?) -> Bool {
         if let text = value as? String { return !text.isEmpty }
@@ -87,6 +87,7 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
         guard let type = text(raw["notification_type"], raw["notificationType"]), ["permission_prompt", "ToolPermission", "elicitation_dialog"].contains(type) else { return nil }
         kind = .pending
     case "stopfailure", "erroroccurred": kind = .error
+    case "interrupt": kind = .session_end
     case "stop", "afteragent", "agentstop":
         if hasError || raw["terminationReason"] as? String == "ERROR" ||
            (raw["status"] as? String)?.lowercased() == "error" { kind = .error }
@@ -108,7 +109,7 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     e.call_id = text(call?["id"], raw["tool_use_id"], raw["call_id"])
     e.title = parentID != nil ? nil : short(text(agent == .antigravity ? raw["conversationTitle"] : nil, raw["title"], raw["_title"]))
     let path = text(args?["Path"], args?["file_path"], args?["path"])
-    let command = text(args?["CommandLine"], args?["command"])?.split(whereSeparator: \.isWhitespace).first.map(String.init)
+    let command = text(args?["CommandLine"], args?["command"], args?["cmd"])?.split(whereSeparator: \.isWhitespace).first.map(String.init)
     // Only known executable names: even the first token may be a secret assignment.
     let safe = ["git", "make", "swift", "xcodebuild", "npm", "pnpm", "cargo", "go", "pytest", "node", "python3"]
     let executable = command.flatMap { safe.contains($0) ? $0 : nil }

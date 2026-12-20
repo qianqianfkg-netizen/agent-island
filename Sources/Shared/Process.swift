@@ -62,9 +62,11 @@ package func terminalInfo(from pid: pid_t) -> (host: String?, pid: Int32?) {
     for _ in 0..<12 where pid > 1 {
         guard let path = executablePath(pid) else { break }
         if agent == nil && !shells.contains((path as NSString).lastPathComponent) { agent = pid }
-        // Only an app's own executable (Contents/MacOS) counts: a CLI shipped inside an app's Resources,
-        // like Codex inside ChatGPT.app, is the agent, not the terminal.
-        if path.contains(".app/Contents/MacOS/"), let range = path.range(of: ".app/") {
+        // Only an app's own executable (Contents/MacOS) counts: a CLI or helper shipped inside
+        // another app bundle, like Codex inside ChatGPT.app, is the agent, not the terminal.
+        // Count nested `.app/` components so bundled CLIs keep walking up to Terminal/ChatGPT.
+        if path.components(separatedBy: ".app/").count == 2,
+           let range = path.range(of: ".app/Contents/MacOS/") {
             host = String(path[..<range.lowerBound].split(separator: "/").last ?? "")
             break
         }

@@ -122,6 +122,27 @@ with socket.socket(socket.AF_UNIX) as server:
     receive(dict(data,toolCall=dict(name='run_command',args={'CommandLine':'API_TOKEN=SECRET npm test'})), 'tool_start')
     for agent,name,kind in [('cursor','sessionStart','session_start'),('copilot','Notification','pending'),('codex','Stop','done'),('claude','PermissionRequest','pending'),('gemini','BeforeTool','tool_start'),('opencode','sessionEnd','session_end'),('pi','tool_end','tool_end')]:
         receive(dict(session_id='1',hook_event_name=name,notification_type='permission_prompt'),kind,'--agent',agent)
+    # Real Codex hook payloads (snake_case fields, tool_input/tool_response/tool_use_id).
+    cx = dict(session_id='cx-1', cwd='/tmp/codex-project', hook_event_name='SessionStart', source='startup')
+    receive(cx, 'session_start', '--agent', 'codex', workspace='/tmp/codex-project')
+    receive(dict(cx, hook_event_name='UserPromptSubmit', prompt='hi'), 'working', '--agent', 'codex')
+    receive(dict(cx, hook_event_name='PreToolUse', tool_name='Bash', tool_input={'command': 'git status'}, tool_use_id='call_1'),
+            'tool_start', '--agent', 'codex', tool='Bash', call_id='call_1', summary='git')
+    receive(dict(cx, hook_event_name='PreToolUse', tool_name='Bash', tool_input={'cmd': 'git status'}, tool_use_id='call_cmd'),
+            'tool_start', '--agent', 'codex', tool='Bash', call_id='call_cmd', summary='git')
+    receive(dict(cx, hook_event_name='PreToolUse', tool_name='Bash', tool_input={'cmd': 'API_TOKEN=SECRET npm test'}, tool_use_id='call_cmd_secret'),
+            'tool_start', '--agent', 'codex', tool='Bash', call_id='call_cmd_secret', summary=None)
+    receive(dict(cx, hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': 'git status'}, tool_response='ok', tool_use_id='call_1'),
+            'tool_end', '--agent', 'codex', tool='Bash', call_id='call_1')
+    receive(dict(cx, hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': 'git status'}, tool_response={'error': 'SECRET'}, tool_use_id='call_1'),
+            'tool_end', '--agent', 'codex', tool='Bash', call_id='call_1', summary='工具执行失败')
+    receive(dict(cx, hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': 'git status'}, tool_response=json.dumps({'error': 'SECRET'}), tool_use_id='call_1'),
+            'tool_end', '--agent', 'codex', tool='Bash', call_id='call_1', summary='工具执行失败')
+    receive(dict(cx, hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'echo hi', 'sandbox_permissions': 'require_escalated'}),
+            'pending', '--agent', 'codex', tool='Bash')
+    receive(dict(cx, hook_event_name='Stop', last_assistant_message='done'), 'done', '--agent', 'codex')
+    receive(dict(cx, hook_event_name='Interrupt'), 'session_end', '--agent', 'codex')
+    receive(dict(cx, hook_event_name='SessionEnd', reason='other'), 'session_end', '--agent', 'codex')
     # Pi extension payloads: passive tool/error/prompt mapping and bounded summary fields.
     receive(dict(session_id='p1',cwd='/tmp/pi',tool='bash',call_id='c1',tool_input={'command':'git status'}),
             'tool_start','--agent','pi','--event','tool_start',session_id='pi:p1',tool='bash',call_id='c1',summary='git')

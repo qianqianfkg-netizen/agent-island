@@ -41,7 +41,12 @@ if args.first == "--connect" || args.first == "--disconnect" {
         if agent == .dsh {
             let path = try setup.prepareDSH()
             print("DSH 配置已备份。请在桌面插件管理器中" + (args[0] == "--connect" ? "添加本地插件：\(path.path)" : "移除 dsh-agent-island"))
-        } else { try setup.change(agent, remove: args[0] == "--disconnect") }
+        } else {
+            try setup.change(agent, remove: args[0] == "--disconnect")
+            if agent == .codex && args[0] == "--connect" {
+                print("Codex 已写入 ~/.codex/hooks.json。请在 Codex 中执行 /hooks 并信任 agent-island 的 Hook，Codex 才会运行未信任的 Hook。")
+            }
+        }
         exit(0)
     } catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
 }

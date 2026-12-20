@@ -21,7 +21,7 @@ macOS 14+ 原生灵动岛状态监控：主屏顶部三个数字汇总**运行�
 | Antigravity | `~/.gemini/config/hooks.json` | 已实机验证 |
 | DeepSeek Harness (`dsh`) | 本地插件 `dsh-agent-island` | 已实机验证 |
 | Claude Code | `~/.claude/settings.json` | 隔离测试通过 |
-| Codex | `~/.codex/hooks.json` | 隔离测试通过；接入后需在 Codex 执行 `/hooks` 信任 |
+| Codex | `~/.codex/hooks.json` | 隔离测试通过；接入后需在 Codex 执行 `/hooks` 信任（`connect` 会提示） |
 | Cursor | `~/.cursor/hooks.json` | 隔离测试通过；暂不支持原生审批 Hook |
 | Gemini CLI | `~/.gemini/settings.json` | 隔离测试通过 |
 | GitHub Copilot CLI | `~/.copilot/hooks/agent-island.json` | 实验性；字段随 CLI 版本变化 |

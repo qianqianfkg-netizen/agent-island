@@ -58,6 +58,8 @@ extension AppDelegate {
             alert.informativeText = "备份 desktop 配置后，在 DSH 插件管理器中添加所选目录，或移除 dsh-agent-island。不会直接写入 DSH 配置。"
         } else if agent == .antigravity && !remove {
             alert.informativeText += "\n全局 Hook 也适用于 CLI 和 IDE。探针无决策输出，严格校验输出的宿主版本可能报告 Hook 错误。"
+        } else if agent == .codex && !remove {
+            alert.informativeText += "\n接入后需在 Codex 中执行 /hooks 信任 agent-island 的 Hook，Codex 才会运行它。"
         }
         alert.addButton(withTitle: "确认"); alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }

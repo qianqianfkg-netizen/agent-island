@@ -9,7 +9,7 @@
 - 主屏固定 `NSScreen.screens.first`；有刘海时两侧留空。仅展开时显示动态时长。静默归档对运行或待处理使用最近截止点的单次任务，默认 30 分钟。悬停才对运行和待处理条目做 `kill(pid,0)`，未读保留。Antigravity 没有审批 Hook，不再用 tool_start 超时猜测“疑似等待审批”：长耗时命令只保持运行态。`ask_question` 与显式 `.pending` 事件（如 Claude 的 PermissionRequest、DSH 审批）才是真实待处理信号；有 `call_id` 时按调用 ID 区分并行问题，无 ID 时按工具名关联、同名并发无法精确区分；`PostInvocation` 只结束本次调用，`Stop` 才判定完成。
 - Antigravity 行出现或收到事件更新时，后台按会话 ID 只读查询 `~/.gemini/{antigravity,antigravity-ide}/conversation_summaries.db` 的 `workspace_uris` 和 `title`。首个本地工作区目录名作项目名，不是自定义项目别名；第二行优先显示聊天标题，审批、错误和工具失败优先提示。悬停提示保留工具信息。标题可能包含敏感信息，会出现在展开面板和自动预览中；不查正文或预览字段。索引缺失或版本不兼容时使用事件字段，不猜测最近会话，不轮询。
 - 点击优先匹配宿主别名，失败后匹配 Agent 的 bundle ID。macOS 14 起 `activateIgnoringOtherApps` 已弃用且无效；激活请求被拒绝或 200 ms 后仍未切换且用户没切到其他应用时，尝试 `NSWorkspace.openApplication`。回调仅归档点击时的同一条未读，不能清除新一轮。tmux/WezTerm 不继承输出管道。
-- 启动/首次切入后 3 秒防抖，在主线程取活跃应用 PID，后台扫描。Claude 会话文件、Antigravity 桌面与 IDE 各自 brain 子目录先按修改时间过滤，再各取最新 128 项。Claude 需 busy/running 和活 PID；Antigravity 在扫描前和回填时核对宿主及 PID，补录绑定该 PID。Codex 仅今天/昨天目录。后两种 Agent 只看日志末尾 64 KiB；目录时间未随深层日志更新、缺少标记或长期静默仍可能漏记。
+- 启动/首次切入后 3 秒防抖，在主线程取活跃应用 PID，后台扫描。Claude 会话文件、Antigravity 桌面与 IDE 各自 brain 子目录先按修改时间过滤，再各取最新 128 项。Claude 需 busy/running 和活 PID；Antigravity 在扫描前和回填时核对宿主及 PID，补录绑定该 PID。Codex 仅今天/昨天目录，读取有界头尾（最多 128 KiB）以覆盖起始 `session_meta`/`task_started` 与末尾终态；Antigravity 只看日志末尾 64 KiB。目录时间未随深层日志更新、缺少标记或长期静默仍可能漏记。
 
 ## 探针与配置
 
@@ -19,6 +19,7 @@
 - DSH：参照 [ai-terminal-pet](https://github.com/jjjjjjjjnnjnn/ai-terminal-pet/tree/main/packages/dsh-ai-terminal-pet) 的 `insert` 与 `apply(ctx)`。读取 `sessionTitle.get` 快照与 `session/title`，只用生成或手动设置的标题，跳过首条消息截断。第一行保留目录名，第二行显示标题，审批时加“等待审批”前缀；标题可能在自动预览时可见。`session/created` 只初始化状态，不向 Island 上报；首次 turn/step 或真实活动才发 `session_start`，空会话 dispose 不产生任务。
 - `approval/asked` 和 `approval/decided` 按会话、请求 ID 配对，不进入审批决策链；`user-questions/request` 前置观察并原样返回 `next()`。到下一轮事件循环仍未结束才提示，避免自动拒绝误响。并发工具结果不清等待；最后一项结束才恢复运行。重启前已错过的请求不会回放。验收：同一项目开启两个命名会话，让一个等待审批、另一个继续运行，核对计数为 `[1,1,0]`，再在 DSH 处理审批并核对恢复。
 - DSH 传输：单调毫秒时间戳，UTF-8 含换行最多 8192 字节；内存最多等待 64 条，超限丢最旧，逐条异步发送，Socket `unref`，400 ms 空闲超时并非硬实时。`tool/result` 失败不影响后续完成；`agent/error` 保留失败标记至下一轮或会话结束，`turn/end` 的 error、max-tokens、blocked 也报错。仅 Electron 或桌面 bundle ID 判为桌面，profile 名不作依据。接入仍由插件管理器确认。
+- Codex 接入写入 `~/.codex/hooks.json` 后，Codex 默认不运行未信任 Hook：CLI `connect` 与菜单提示会提醒在 Codex 中执行 `/hooks` 信任，不自动改写 `config.toml` 的信任状态。`Interrupt` 事件映射为结束，嵌套在 ChatGPT.app 内的 Codex CLI 由进程链继续向上识别宿主。
 - [Copilot 官方事件表及输入示例](https://docs.github.com/en/copilot/reference/hooks-reference#notification-hook) 区分配置键 `notification` 和输入 `hook_event_name: "Notification"`，因此注册保持小写；两种入口均有断言。
 - Claude、Codex、Gemini CLI、Cursor、[Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference) 使用对应 JSON 格式；OpenCode 与 Pi 在各自的 JS 运行时异步启动 Swift CLI。Pi 扩展写入 `~/.pi/agent/extensions/agent-island.js`，被动订阅 `agent_start/tool_execution_start/tool_execution_end/agent_settled/ui_prompt_start/ui_prompt_end/session_shutdown`，空会话启动不上报，`ui_prompt_*` 只表示扩展阻塞对话框而非审批；子智能体经 `PI_SUBAGENT_PARENT_SESSION` 折叠到父卡片，退出时等待最后一条 `session_end` 送达。使用默认用户目录和 desktop profile，不读取自定义配置覆盖。接入按 Agent 独立执行，失败不回滚先前成功项；可单独断开。拒绝不兼容 JSON、同名冲突或不安全目标。收据保存在 `~/.notch-island/install`。恢复备份使用内容哈希，后续改动优先保留。备份和用户偏好不会被自动抹掉。
 
