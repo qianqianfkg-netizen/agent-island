@@ -44,7 +44,7 @@ if args.first == "--connect" || args.first == "--disconnect" {
         } else {
             try setup.change(agent, remove: args[0] == "--disconnect")
             if agent == .codex && args[0] == "--connect" {
-                print("Codex 已写入 ~/.codex/hooks.json。请在 Codex 中执行 /hooks 并信任 agent-island 的 Hook，Codex 才会运行未信任的 Hook。")
+                print("Codex 已写入 ~/.codex/hooks.json。请在 Codex CLI 执行 /hooks，或在 ChatGPT/Codex 桌面端打开 设置 > Hooks，允许 agent-island 的 Hook，Codex 才会运行未信任的 Hook。")
             }
         }
         exit(0)

@@ -14,7 +14,9 @@ test -f "$HOME/.pi/agent/extensions/agent-island.js"
 test ! -e "$HOME/.codex/hooks.json"
 ./install.sh install
 test -x "$HOME/.notch-island/bin/notch-island-hook"
-./install.sh connect codex cursor gemini copilot
+./install.sh connect codex cursor gemini copilot > "$HOME/connect.out"
+grep -q '设置 > Hooks' "$HOME/connect.out"
+grep -q '/hooks' "$HOME/connect.out"
 ./install.sh disconnect antigravity
 cmp "$HOME/.gemini/config/hooks.json" "$HOME/.gemini/config/hooks.json.bak-agent-island"
 ./install.sh connect antigravity
