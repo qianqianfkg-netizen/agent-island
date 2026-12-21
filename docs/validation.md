@@ -19,6 +19,7 @@
 - DSH：参照 [ai-terminal-pet](https://github.com/jjjjjjjjnnjnn/ai-terminal-pet/tree/main/packages/dsh-ai-terminal-pet) 的 `insert` 与 `apply(ctx)`。读取 `sessionTitle.get` 快照与 `session/title`，只用生成或手动设置的标题，跳过首条消息截断。第一行保留目录名，第二行显示标题，审批时加“等待审批”前缀；标题可能在自动预览时可见。`session/created` 只初始化状态，不向 Island 上报；首次 turn/step 或真实活动才发 `session_start`，空会话 dispose 不产生任务。
 - `approval/asked` 和 `approval/decided` 按会话、请求 ID 配对，不进入审批决策链；`user-questions/request` 前置观察并原样返回 `next()`。到下一轮事件循环仍未结束才提示，避免自动拒绝误响。并发工具结果不清等待；最后一项结束才恢复运行。重启前已错过的请求不会回放。验收：同一项目开启两个命名会话，让一个等待审批、另一个继续运行，核对计数为 `[1,1,0]`，再在 DSH 处理审批并核对恢复。
 - DSH 传输：单调毫秒时间戳，UTF-8 含换行最多 8192 字节；内存最多等待 64 条，超限丢最旧，逐条异步发送，Socket `unref`，400 ms 空闲超时并非硬实时。`tool/result` 失败不影响后续完成；`agent/error` 保留失败标记至下一轮或会话结束，`turn/end` 的 error、max-tokens、blocked 也报错。仅 Electron 或桌面 bundle ID 判为桌面，profile 名不作依据。接入仍由插件管理器确认。
+- Codex 的 `PermissionRequest` Hook 在审批路由之前触发（官方 Hooks 文档：`PermissionRequest` runs when Codex is about to ask for approval；`hooks/src/events/permission_request.rs` 明确 runs before guardian or user approval UI），同一 payload 覆盖人工审批、auto-review（“Approve for me”）与 Hook 放行，字段只有 `permission_mode/tool_name/tool_input/turn_id` 等，没有 reviewer、`requires_user_input` 或审批结束事件（openai/codex#28833、#23465、#62039 仍开放）。因此它只记运行态，不判为待审批；`permission_mode=bypassPermissions`（never 策略）同样不问人。Codex 可确认的阻塞信号是 `PreToolUse` + `tool_name=request_user_input`（阻塞问卷）；`request_user_input_async` 不阻塞，仍记运行。非 Codex 的 `PermissionRequest`/`AskUserQuestion` 与 DSH/Claude/Pi 待处理映射不变。仍不可区分：Hook 层无法知道人工审批是否真的显示在终端，故 Codex 人工审批不再提示；App Server 的 `waitingOnApproval`/`waitingOnUserInput` 不是命令 Hook 字段，TUI `notifications=["approval-requested"]` 需改宿主配置（红线禁止），不按超时或会话正文猜测。
 - Codex 接入写入 `~/.codex/hooks.json` 后，Codex 默认不运行未信任 Hook：CLI `connect` 与菜单提示会提醒在 Codex CLI 执行 `/hooks`，或在 ChatGPT/Codex 桌面端打开 设置 > Hooks 允许，不自动改写 `config.toml` 的信任状态。`Interrupt` 事件映射为结束，嵌套在 ChatGPT.app 内的 Codex CLI 由进程链继续向上识别宿主。2026-12-20 隔离实测 Codex 0.179 接受全部 8 个事件（含 `Interrupt`），`hooks/list` 无警告或解析错误；真实 Hook 输入字段为 `session_id`/`cwd`/`hook_event_name`/`tool_name`/`tool_input`/`tool_use_id`/`tool_response`，与探针映射一致。ChatGPT 桌面端的 ChatGPT 云端项目会话不会触发本地 `hooks.json`，只有本地 Codex 会话会走这些 Hook。
 - [Copilot 官方事件表及输入示例](https://docs.github.com/en/copilot/reference/hooks-reference#notification-hook) 区分配置键 `notification` 和输入 `hook_event_name: "Notification"`，因此注册保持小写；两种入口均有断言。
 - Claude、Codex、Gemini CLI、Cursor、[Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference) 使用对应 JSON 格式；OpenCode 与 Pi 在各自的 JS 运行时异步启动 Swift CLI。Pi 扩展写入 `~/.pi/agent/extensions/agent-island.js`，被动订阅 `agent_start/tool_execution_start/tool_execution_end/agent_settled/ui_prompt_start/ui_prompt_end/session_shutdown`，空会话启动不上报，`ui_prompt_*` 只表示扩展阻塞对话框而非审批；子智能体经 `PI_SUBAGENT_PARENT_SESSION` 折叠到父卡片，退出时等待最后一条 `session_end` 送达。使用默认用户目录和 desktop profile，不读取自定义配置覆盖。接入按 Agent 独立执行，失败不回滚先前成功项；可单独断开。拒绝不兼容 JSON、同名冲突或不安全目标。收据保存在 `~/.notch-island/install`。恢复备份使用内容哈希，后续改动优先保留。备份和用户偏好不会被自动抹掉。
@@ -33,6 +34,11 @@
 4. `sh Tests/install.sh` → `./install.sh build`：暂存安装、升级、接入、断开、卸载恢复和发布包签名校验。未启用登录项、安装真实插件、替换用户应用或测试真实回跳、跨屏与提示音。
 
 最终三条命令按序通过。macOS 27.2.1 arm64、Swift 6.4.2 CLT、Node 24.21.0：Hook 本次首调 74.380 ms；失联 100 次 P50/P95/最大 3.904/5.656/5.898 ms（23 次超过 5 ms），连接 50 次 4.369/6.075/6.375 ms（18 次超过 5 ms）。计时含进程创建，不满足逐次 5 ms 硬上限。DSH 失联同步回调约 0.007 ms，不含异步投递。本轮未复测内存或空闲 CPU。
+
+## Codex 待审批误报隔离回归
+
+- 修复前：独立 socket 送入真实字段序列 `SessionStart` → `UserPromptSubmit` → `PreToolUse(Bash)` → `PermissionRequest(Bash, permission_mode=default)` → `PostToolUse` → `Stop`，探针在 `PermissionRequest` 上报 `pending`，浮岛短暂显示待处理，随后才由 `PostToolUse` 清回运行；`bypassPermissions` 与自动放行同样误报。
+- 修复后：同一序列全程 `working/running`，无 pending 残留；`PreToolUse(request_user_input)` 仍上报 `pending`，`PostToolUse` 回运行、`Stop` 完成、`Interrupt` 归档；Claude `AskUserQuestion`、`permissionRequest` 与显式 `.pending` 不变。Swift Store 断言覆盖待审批提醒、后续执行/结束/中断清理与非 Codex 不受影响。
 
 ## 同日上一轮基线（非本轮重测）
 

@@ -155,6 +155,43 @@ func testApproval() {
     check(s.ordered.first?.status, .done)
 }
 testApproval()
+// codex-wait-regression:start
+func testCodexWaitRegression() {
+    let s = Store()
+    var t: Int64 = 1
+    func emit(_ id: String, _ kind: Event.Kind, tool: String? = nil, call: String? = nil) {
+        var e = Event(agent: .codex, id: id, event: kind)
+        e.ts = t; t += 1; e.tool = tool; e.call_id = call
+        s.apply(e)
+    }
+    var notices: [Status] = []
+    s.changed = { if let s = $0 { notices.append(s.status) } }
+    // A real Codex wait (blocking questionnaire) is visible and alerts.
+    emit("a", .pending, tool: "request_user_input", call: "q1")
+    check(s.sessions["codex:a"]?.status, .pending)
+    check(notices.first, .pending)
+    // Answering resumes work: no pending residual.
+    emit("a", .tool_end, tool: "request_user_input", call: "q1")
+    check(s.sessions["codex:a"]?.status, .running)
+    check(s.sessions["codex:a"]?.summary, nil)
+    // A subsequent wait followed by completion ends cleanly.
+    emit("b", .pending, tool: "request_user_input", call: "q2")
+    check(s.sessions["codex:b"]?.status, .pending)
+    emit("b", .done)
+    check(s.sessions["codex:b"]?.status, .done)
+    // A wait followed by interruption is archived.
+    emit("c", .pending, tool: "request_user_input", call: "q3")
+    check(s.sessions["codex:c"]?.status, .pending)
+    emit("c", .session_end)
+    check(s.sessions["codex:c"] == nil, true)
+    // Non-Codex explicit pending still alerts.
+    var claude = Event(agent: .claude, id: "claude-wait", event: .pending)
+    claude.ts = t; t += 1
+    s.apply(claude)
+    check(s.sessions[claude.key]?.status, .pending)
+}
+testCodexWaitRegression()
+// codex-wait-regression:end
 func testFocus() {
     let store = Store()
     var alerts = [Status]()

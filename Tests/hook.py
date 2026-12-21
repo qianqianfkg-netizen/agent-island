@@ -138,8 +138,27 @@ with socket.socket(socket.AF_UNIX) as server:
             'tool_end', '--agent', 'codex', tool='Bash', call_id='call_1', summary='工具执行失败')
     receive(dict(cx, hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': 'git status'}, tool_response=json.dumps({'error': 'SECRET'}), tool_use_id='call_1'),
             'tool_end', '--agent', 'codex', tool='Bash', call_id='call_1', summary='工具执行失败')
+    # Codex PermissionRequest fires before approval routing (auto-review vs human) and
+    # carries no reviewer field, so it cannot prove a person must act. An isolated
+    # auto-review sequence must never be reported as a user-approval wait.
     receive(dict(cx, hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'echo hi', 'sandbox_permissions': 'require_escalated'}),
-            'pending', '--agent', 'codex', tool='Bash')
+            'working', '--agent', 'codex', tool='Bash')
+    # A recognizable no-approval permission mode is not a wait either.
+    receive(dict(cx, hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'echo hi'}, permission_mode='bypassPermissions'),
+            'working', '--agent', 'codex', tool='Bash')
+    # Auto-review resolves it and the tool runs: no pending residual.
+    receive(dict(cx, hook_event_name='PostToolUse', tool_name='Bash', tool_use_id='call_auto', tool_response='ok'),
+            'tool_end', '--agent', 'codex', tool='Bash', call_id='call_auto')
+    # A blocking Codex questionnaire is a real user wait; the async form is not.
+    receive(dict(cx, hook_event_name='PreToolUse', tool_name='request_user_input', tool_use_id='call_q',
+                 tool_input={'questions': [{'header': 'H', 'question': 'Q'}]}),
+            'pending', '--agent', 'codex', tool='request_user_input', call_id='call_q')
+    receive(dict(cx, hook_event_name='PreToolUse', tool_name='request_user_input_async', tool_use_id='call_qa',
+                 tool_input={'questions': [{'title': 'Q'}]}),
+            'tool_start', '--agent', 'codex', tool='request_user_input_async')
+    # Non-Codex permission signals are unchanged.
+    receive(dict(session_id='claude-1', hook_event_name='PreToolUse', tool_name='AskUserQuestion', tool_input={'questions': []}),
+            'pending', '--agent', 'claude', tool='AskUserQuestion')
     receive(dict(cx, hook_event_name='Stop', last_assistant_message='done'), 'done', '--agent', 'codex')
     receive(dict(cx, hook_event_name='Interrupt'), 'session_end', '--agent', 'codex')
     receive(dict(cx, hook_event_name='SessionEnd', reason='other'), 'session_end', '--agent', 'codex')

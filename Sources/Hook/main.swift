@@ -75,14 +75,20 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     let hasError = nonemptyError(raw["error"]) || nonemptyError(toolError)
     let isToolError = (raw["isError"] as? Bool == true) || (raw["is_error"] as? Bool == true)
     let nameLower = name.lowercased()
+    // Codex's PermissionRequest hook runs before approval routing: the same payload
+    // covers human prompts, auto-review ("Approve for me") and hook-allowed requests,
+    // and carries no reviewer field. It is not proof that a person must act, so it is
+    // ordinary activity, never a wait. Codex's blocking questionnaire is a real wait:
+    // PreToolUse with tool_name request_user_input (the _async variant is not blocking).
+    let codexUserWait = agent == .codex && tool == "request_user_input"
     let kind: Event.Kind
     switch nameLower {
     case "sessionstart": kind = .session_start
     case "sessionend": kind = .session_end
     case "userpromptsubmit", "usersubmittedprompt", "beforesubmitprompt", "beforeagent", "preinvocation", "postinvocation": kind = .working
-    case "pretooluse", "beforetool": kind = tool == "AskUserQuestion" ? .pending : .tool_start
+    case "pretooluse", "beforetool": kind = tool == "AskUserQuestion" || codexUserWait ? .pending : .tool_start
     case "posttooluse", "aftertool", "posttoolusefailure": kind = .tool_end
-    case "permissionrequest": kind = .pending
+    case "permissionrequest": kind = agent == .codex ? .working : .pending
     case "notification":
         guard let type = text(raw["notification_type"], raw["notificationType"]), ["permission_prompt", "ToolPermission", "elicitation_dialog"].contains(type) else { return nil }
         kind = .pending
