@@ -8,7 +8,7 @@
 - `session_start/working/tool_start/tool_end` → 运行；`pending/error/done` → 待确认、报错、完成未读。`session_end` 只保留未读。后台完成、进入待处理或出错才触发预览；切回宿主清掉该应用全部完成条目，不清错误。未知宿主无法静默，前台识别精度为应用而非标签页。普通终端只激活应用；WezTerm/tmux 根据继承的分屏标识尝试定位。
 - 主屏固定 `NSScreen.screens.first`；有刘海时两侧留空。仅展开时显示动态时长。静默归档对运行或待处理使用最近截止点的单次任务，默认 30 分钟。悬停才对运行和待处理条目做 `kill(pid,0)`，未读保留。Antigravity 没有审批 Hook，不再用 tool_start 超时猜测“疑似等待审批”：长耗时命令只保持运行态。`ask_question` 与显式 `.pending` 事件（如 Claude 的 PermissionRequest、DSH 审批）才是真实待处理信号；有 `call_id` 时按调用 ID 区分并行问题，无 ID 时按工具名关联、同名并发无法精确区分；`PostInvocation` 只结束本次调用，`Stop` 才判定完成。
 - Antigravity 行出现或收到事件更新时，后台按会话 ID 只读查询 `~/.gemini/{antigravity,antigravity-ide}/conversation_summaries.db` 的 `workspace_uris` 和 `title`。首个本地工作区目录名作项目名，不是自定义项目别名；第二行优先显示聊天标题，审批、错误和工具失败优先提示。悬停提示保留工具信息。标题可能包含敏感信息，会出现在展开面板和自动预览中；不查正文或预览字段。索引缺失或版本不兼容时使用事件字段，不猜测最近会话，不轮询。
-- Codex 行展开时按会话 ID 在后台只读查询 `~/.codex/state_<n>.sqlite` 的 `threads.name`（取最高版本；WAL 需配套 `-shm`，否则用 immutable 快照）。`threads.title` 可能就是首条提示词，绝不读取。第一行固定为事件 `cwd` 的工作区目录名（不受 Hook 标题影响），第二行是确认的会话名，悬停显示会话名与工具/活动，待处理和出错仍优先。索引缺失、名称为 NULL、DB 异常或注入式 ID 一律回退原工具/状态，不猜最近会话、不读提示词/首条消息/预览、不轮询。与 agy 一致，回填只在行出现时按事件做一次；会话在库里改名后当前卡片不主动重查，需等新事件或新卡片才显示新名。
+- Codex 行展开时按会话 ID 在后台只读查询 `~/.codex/state_<n>.sqlite` 的 `threads.name`（只取最高数字版本；WAL 需配套 `-shm`，否则用 immutable 快照；只规范化 HOME 再拼路径，避免 `realpath` 解开库文件链接使 SQLite NOFOLLOW 失效）。`threads.title` 可能就是首条提示词，绝不读取。第一行固定为事件 `cwd` 的工作区目录名（不受 Hook 标题影响），第二行是确认的会话名，悬停显示会话名与工具/活动，待处理和出错仍优先。行再次展开或收到新事件时都按 ID 重读：改名刷新为新名，名称清空时移除旧名且不回退旧版本库；索引缺失、DB 异常或注入式 ID 仍回退原工具/状态，不猜最近会话、不读提示词/首条消息/预览、不轮询。晚到或已被新事件取代的查询结果按行版本丢弃。
 - 点击优先匹配宿主别名，失败后匹配 Agent 的 bundle ID。macOS 14 起 `activateIgnoringOtherApps` 已弃用且无效；激活请求被拒绝或 200 ms 后仍未切换且用户没切到其他应用时，尝试 `NSWorkspace.openApplication`。回调仅归档点击时的同一条未读，不能清除新一轮。tmux/WezTerm 不继承输出管道。
 - 启动/首次切入后 3 秒防抖，在主线程取活跃应用 PID，后台扫描。Claude 会话文件、Antigravity 桌面与 IDE 各自 brain 子目录先按修改时间过滤，再各取最新 128 项。Claude 需 busy/running 和活 PID；Antigravity 在扫描前和回填时核对宿主及 PID，补录绑定该 PID。Codex 仅今天/昨天目录，读取有界头尾（最多 128 KiB）以覆盖起始 `session_meta`/`task_started` 与末尾终态；Antigravity 只看日志末尾 64 KiB。目录时间未随深层日志更新、缺少标记或长期静默仍可能漏记。
 
@@ -68,20 +68,3 @@ swift build
 ```
 
 悬停回归需走真实鼠标事件，`Tests/panel.py` 的信号切换会绕过跟踪区。有运行中会话、无通知预览时，将指针移入胶囊中央或下缘，停留 2 秒：应只展开一次。移到会话行应保持展开，移出面板应收起；再快速移入移出，最终应保持收起。
-
-## 本轮（p2-e4fcbbeb）Codex 标题实跑验证记录
-
-本机 `/tmp` 与 SwiftPM 缓存目录写入被沙箱拒绝，无法直接跑 `check.sh`；按任务说明改用隔离 `TMPDIR` 复刻 `check.sh` 的编译单元并**实际运行**测试。在仓库根目录执行：
-
-```sh
-D="$TMPDIR/island-verify"; mkdir -p "$D/home"
-swiftc -package-name island -module-name Shared -emit-library -emit-module -emit-module-path "$D/Shared.swiftmodule" Sources/Shared/*.swift -o "$D/libShared.dylib"
-# 运行副本只删去 4 行 HOME 安全断言（本机 /tmp 不可写），测试逻辑逐字未改
-grep -v 'precondition(home.hasPrefix("/tmp/island-check."))' Tests/main.swift > "$D/main.swift"
-swiftc -package-name island -I "$D" -L "$D" -lShared Sources/App/Store.swift Sources/App/AntigravityInfo.swift Sources/App/Recovery.swift Sources/App/Registry.swift Sources/App/Logos.swift "$D/main.swift" -o "$D/tests"
-HOME="$D/home" "$D/tests"
-```
-
-实测输出：`Store tests passed`（退出码 0）。覆盖 `testCodexInfo`（两会话不串、缺失、过期回填、重命名、显示优先级、prompt-only 回退）以及 agy、`testApproval`、`testCodexWaitRegression`、去重与焦点等全部逻辑测试。
-
-边界：`testSetup`/`testCodexRecovery` 因隔离目录内 `hooks.json` 原子写入被沙箱 `Operation not permitted` 卡住而跳过；删掉本轮新增 `testCodexInfo` 的基线在同一位置同样失败，证明该卡点是环境限制而非本轮改动。`Tests/main.swift` 原文件未改即可编译通过；完整 `check.sh` 留待仓库环境执行。

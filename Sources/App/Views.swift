@@ -54,7 +54,7 @@ struct IslandView: View {
     let bar: CGFloat
     let expanded: Bool
     let updateInfo: (AntigravityInfo, Session) -> Void
-    let updateCodexInfo: (CodexInfo, Session) -> Void
+    let updateCodexInfo: (CodexInfo?, Session) -> Void
     let select: (Session) -> Void
     let close: (Session) -> Void
 
@@ -79,11 +79,12 @@ struct IslandView: View {
                                         }.value
                                         if let info, !Task.isCancelled { updateInfo(info, row) }
                                     } else if row.agent == .codex {
-                                        guard row.codexInfo == nil else { return }
+                                        // Re-run on every appearance and every new event; a nil result
+                                        // is delivered too so a cleared name removes the old title.
                                         let info = await Task.detached(priority: .utility) {
                                             CodexInfo.lookup(row, root: home)
                                         }.value
-                                        if let info, !Task.isCancelled { updateCodexInfo(info, row) }
+                                        if !Task.isCancelled { updateCodexInfo(info, row) }
                                     }
                                 }
                         }

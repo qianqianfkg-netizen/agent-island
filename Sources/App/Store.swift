@@ -162,7 +162,9 @@ final class Store {
         changed(nil)
     }
 
-    func updateCodexInfo(_ info: CodexInfo, for row: Session) {
+    // Optional so a cleared session name (CodexInfo(name: nil)) or an absent row can
+    // remove a stale title. The updated/host guards still discard late results.
+    func updateCodexInfo(_ info: CodexInfo?, for row: Session) {
         guard var current = sessions[row.id], current.updated == row.updated, current.host == row.host,
               current.codexInfo != info else { return }
         current.codexInfo = info

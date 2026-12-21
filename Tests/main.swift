@@ -136,13 +136,19 @@ func testCodexInfo() throws {
     check(store.sessions["codex:alpha"]?.chatTitle, nil)
     check(rowA.project, "Project A")
     check(rowA.detail, "")
-    // Missing id / prompt-only thread / absent db return nil: fall back to tool/status.
+    // A missing id / absent db returns nil: fall back to tool/status.
     store.apply(event("not-in-db", .working, workspace: "/tmp/Project D"))
     check(lookup(store.sessions["codex:not-in-db"]!), nil)
     store.apply(event("prompt-only", .working, workspace: "/tmp/Project C"))
     let rowC = store.sessions["codex:prompt-only"]!
-    check(lookup(rowC), nil)
+    // A matched row with a NULL name is an explicit "cleared" result, distinct from
+    // an absent record: it must be reported so a stale title can be removed, while
+    // the prompt in `title` is never surfaced.
+    let infoC = lookup(rowC)
+    check(infoC, CodexInfo(name: nil))
     check(rowC.chatTitle, nil)
+    store.updateCodexInfo(infoC, for: rowC)
+    check(store.sessions["codex:prompt-only"]?.chatTitle, nil)
     var withTool = event("prompt-only", .tool_start, workspace: "/tmp/Project C")
     withTool.tool = "bash"; withTool.summary = "思考中"
     store.apply(withTool)
@@ -181,6 +187,22 @@ func testCodexInfo() throws {
     check(renamed.name, "会话甲改名")
     store.updateCodexInfo(renamed, for: store.sessions["codex:alpha"]!)
     check(store.sessions["codex:alpha"]?.chatTitle, "会话甲改名")
+    // Clearing the confirmed name must drop the old title. state_4 still holds
+    // '旧版名称', so this also proves no fallback to an older state db.
+    check(sqlite3_open(path, &db), SQLITE_OK)
+    check(sqlite3_exec(db, "UPDATE threads SET name = NULL WHERE id = 'alpha';", nil, nil, nil), SQLITE_OK)
+    check(sqlite3_close(db), SQLITE_OK)
+    let cleared = lookup(store.sessions["codex:alpha"]!)
+    check(cleared, CodexInfo(name: nil))
+    store.updateCodexInfo(cleared, for: store.sessions["codex:alpha"]!)
+    check(store.sessions["codex:alpha"]?.chatTitle, nil)
+    precondition(!(store.sessions["codex:alpha"]?.detail ?? "").contains("会话甲改名"))
+    // A later rename is picked up again by the same exact-id re-read.
+    check(sqlite3_open(path, &db), SQLITE_OK)
+    check(sqlite3_exec(db, "UPDATE threads SET name = '再次命名' WHERE id = 'alpha';", nil, nil, nil), SQLITE_OK)
+    check(sqlite3_close(db), SQLITE_OK)
+    store.updateCodexInfo(lookup(store.sessions["codex:alpha"]!), for: store.sessions["codex:alpha"]!)
+    check(store.sessions["codex:alpha"]?.chatTitle, "再次命名")
     // A malformed id never reaches SQLite; a corrupt db falls back instead of guessing.
     let injected = Session(id: "codex:' OR 1=1 --", agent: .codex, status: .running, since: rowA.since, updated: rowA.updated)
     check(lookup(injected), nil)
