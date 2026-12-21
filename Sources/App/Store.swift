@@ -18,6 +18,7 @@ struct Session: Identifiable {
     var workspace = ""
     var title: String?
     var agyInfo: AntigravityInfo?
+    var codexInfo: CodexInfo?
     var tool: String?
     var summary: String?
     var pid: Int32?
@@ -29,7 +30,8 @@ struct Session: Identifiable {
     var generation: UInt64 = 0
 
     var project: String {
-        if agent != .antigravity && agent != .dsh && agent != .pi, let title { return title }
+        // Codex's first line is always the workspace directory; a hook title may be a prompt.
+        if agent != .antigravity && agent != .dsh && agent != .pi && agent != .codex, let title { return title }
         if let name = agyInfo?.project { return name }
         if let url = URL(string: workspace), url.isFileURL { return url.lastPathComponent }
         return (workspace as NSString).lastPathComponent
@@ -39,6 +41,7 @@ struct Session: Identifiable {
         switch agent {
         case .antigravity: agyInfo?.title ?? title
         case .dsh, .pi: title
+        case .codex: codexInfo?.name // confirmed session name only; never a prompt
         default: nil
         }
     }
@@ -155,6 +158,14 @@ final class Store {
         guard var current = sessions[row.id], current.updated == row.updated, current.host == row.host,
               current.agyInfo != info else { return }
         current.agyInfo = info
+        sessions[row.id] = current
+        changed(nil)
+    }
+
+    func updateCodexInfo(_ info: CodexInfo, for row: Session) {
+        guard var current = sessions[row.id], current.updated == row.updated, current.host == row.host,
+              current.codexInfo != info else { return }
+        current.codexInfo = info
         sessions[row.id] = current
         changed(nil)
     }

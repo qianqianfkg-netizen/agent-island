@@ -240,6 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let counts = store.counts
         let view = IslandView(rows: store.ordered, counts: counts, notch: notch, bar: bar, expanded: open,
                               updateInfo: store.updateInfo,
+                              updateCodexInfo: store.updateCodexInfo,
                               select: { [weak self] in self?.select($0) }, close: { [weak self] in self?.store.archive($0.id) })
         if let panel, let host = panel.contentView as? ClickThroughHostingView {
             panel.ignoresMouseEvents = false

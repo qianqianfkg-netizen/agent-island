@@ -54,6 +54,7 @@ struct IslandView: View {
     let bar: CGFloat
     let expanded: Bool
     let updateInfo: (AntigravityInfo, Session) -> Void
+    let updateCodexInfo: (CodexInfo, Session) -> Void
     let select: (Session) -> Void
     let close: (Session) -> Void
 
@@ -71,12 +72,19 @@ struct IslandView: View {
                         ForEach(rows) { row in
                             line(row).frame(height: 58)
                                 .task(id: row.updated) {
-                                    guard row.agent == .antigravity,
-                                          row.agyInfo?.project == nil || row.agyInfo?.title == nil else { return }
-                                    let info = await Task.detached(priority: .utility) {
-                                        AntigravityInfo.lookup(row, root: home)
-                                    }.value
-                                    if let info, !Task.isCancelled { updateInfo(info, row) }
+                                    if row.agent == .antigravity {
+                                        guard row.agyInfo?.project == nil || row.agyInfo?.title == nil else { return }
+                                        let info = await Task.detached(priority: .utility) {
+                                            AntigravityInfo.lookup(row, root: home)
+                                        }.value
+                                        if let info, !Task.isCancelled { updateInfo(info, row) }
+                                    } else if row.agent == .codex {
+                                        guard row.codexInfo == nil else { return }
+                                        let info = await Task.detached(priority: .utility) {
+                                            CodexInfo.lookup(row, root: home)
+                                        }.value
+                                        if let info, !Task.isCancelled { updateCodexInfo(info, row) }
+                                    }
                                 }
                         }
                     }.padding(.horizontal, 12)

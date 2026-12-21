@@ -102,6 +102,94 @@ func testAntigravityInfo() throws {
     check(try FileManager.default.contentsOfDirectory(atPath: dir), ["conversation_summaries.db"])
 }
 try testAntigravityInfo()
+
+func testCodexInfo() throws {
+    precondition(home.hasPrefix("/tmp/island-check."))
+    let fm = FileManager.default
+    let dir = home + "/.codex"
+    try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let path = dir + "/state_5.sqlite"
+    func makeDB(_ path: String, _ sql: String) throws {
+        var db: OpaquePointer?
+        check(sqlite3_open(path, &db), SQLITE_OK)
+        check(sqlite3_exec(db, "CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT); " + sql, nil, nil, nil), SQLITE_OK)
+        check(sqlite3_close(db), SQLITE_OK)
+    }
+    // `name` is the confirmed session name; `title` is the first prompt and must never surface.
+    try makeDB(path, """
+        INSERT INTO threads VALUES ('alpha', '  已命名会话甲  ', '首条提示词不可见');
+        INSERT INTO threads VALUES ('beta', '会话乙', '另一条提示词');
+        INSERT INTO threads VALUES ('prompt-only', NULL, '纯提示词');
+        """)
+    let store = Store()
+    func event(_ id: String, _ kind: Event.Kind, workspace: String, title: String? = nil) -> Event {
+        var e = Event(agent: .codex, id: id, event: kind)
+        e.workspace = workspace; e.title = title
+        return e
+    }
+    func lookup(_ row: Session) -> CodexInfo? { CodexInfo.lookup(row, root: home) }
+    store.apply(event("alpha", .working, workspace: "file:///tmp/Project%20A", title: "宿主提示词"))
+    store.apply(event("beta", .pending, workspace: "/tmp/Project B"))
+    let rowA = store.sessions["codex:alpha"]!, rowB = store.sessions["codex:beta"]!
+    // Before backfill there is no name; first line is always the workspace directory,
+    // never the hook title (which may be a prompt).
+    check(store.sessions["codex:alpha"]?.chatTitle, nil)
+    check(rowA.project, "Project A")
+    check(rowA.detail, "")
+    // Missing id / prompt-only thread / absent db return nil: fall back to tool/status.
+    store.apply(event("not-in-db", .working, workspace: "/tmp/Project D"))
+    check(lookup(store.sessions["codex:not-in-db"]!), nil)
+    store.apply(event("prompt-only", .working, workspace: "/tmp/Project C"))
+    let rowC = store.sessions["codex:prompt-only"]!
+    check(lookup(rowC), nil)
+    check(rowC.chatTitle, nil)
+    var withTool = event("prompt-only", .tool_start, workspace: "/tmp/Project C")
+    withTool.tool = "bash"; withTool.summary = "思考中"
+    store.apply(withTool)
+    check(store.sessions["codex:prompt-only"]?.detail, "bash · 思考中")
+    // Two sessions never cross: exact id lookup and backfill.
+    check(lookup(rowA)?.name, "已命名会话甲")
+    check(lookup(rowB)?.name, "会话乙")
+    store.updateCodexInfo(lookup(rowA)!, for: rowA)
+    store.updateCodexInfo(lookup(rowB)!, for: rowB)
+    check(store.sessions["codex:alpha"]?.chatTitle, "已命名会话甲")
+    check(store.sessions["codex:beta"]?.chatTitle, "会话乙")
+    check(store.sessions["codex:alpha"]?.project, "Project A")
+    check(store.sessions["codex:beta"]?.project, "Project B")
+    check(store.sessions["codex:alpha"]?.detail, "已命名会话甲")
+    // Pending/error priority is preserved; a named card keeps running status.
+    check(store.ordered.map(\.status), [.pending, .running, .running, .running])
+    check(store.ordered.first?.chatTitle, "会话乙")
+    check(store.ordered.first?.detail, "会话乙")
+    // A stale backfill keyed to an older row cannot overwrite a newer turn.
+    var newer = event("alpha", .tool_start, workspace: "file:///tmp/Project%20A")
+    newer.tool = "swift"; newer.ts = (rowA.timestamp ?? 0) + 1000
+    store.apply(newer, now: rowA.updated.addingTimeInterval(1))
+    let currentA = store.sessions["codex:alpha"]!
+    check(currentA.updated > rowA.updated, true)
+    store.updateCodexInfo(CodexInfo(name: "过期回填"), for: rowA)
+    check(store.sessions["codex:alpha"]?.chatTitle, "已命名会话甲")
+    // An older state db must not shadow the newest one.
+    try makeDB(dir + "/state_4.sqlite", "INSERT INTO threads VALUES ('alpha', '旧版名称', '旧提示词');")
+    check(lookup(currentA)?.name, "已命名会话甲")
+    // Rename is picked up by a fresh exact-id lookup, not by polling.
+    var db: OpaquePointer?
+    check(sqlite3_open(path, &db), SQLITE_OK)
+    check(sqlite3_exec(db, "UPDATE threads SET name = '会话甲改名' WHERE id = 'alpha';", nil, nil, nil), SQLITE_OK)
+    check(sqlite3_close(db), SQLITE_OK)
+    let renamed = lookup(store.sessions["codex:alpha"]!)!
+    check(renamed.name, "会话甲改名")
+    store.updateCodexInfo(renamed, for: store.sessions["codex:alpha"]!)
+    check(store.sessions["codex:alpha"]?.chatTitle, "会话甲改名")
+    // A malformed id never reaches SQLite; a corrupt db falls back instead of guessing.
+    let injected = Session(id: "codex:' OR 1=1 --", agent: .codex, status: .running, since: rowA.since, updated: rowA.updated)
+    check(lookup(injected), nil)
+    try fm.removeItem(atPath: dir + "/state_4.sqlite")
+    try Data("not a database".utf8).write(to: URL(fileURLWithPath: path))
+    check(lookup(store.sessions["codex:alpha"]!), nil)
+}
+try testCodexInfo()
+
 func testCleanup() {
     let store = Store()
     let start = Date()
