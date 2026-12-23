@@ -113,6 +113,10 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     e.workspace = text(agent == .antigravity ? workspace : nil, raw["cwd"], workspace, (raw["workspace_roots"] as? [String])?.first, raw["workspace"]) ?? ""
     e.tool = short(tool)
     e.call_id = text(call?["id"], raw["tool_use_id"], raw["call_id"])
+    // Only a root Pi event carries the extension's explicit ctx.mode === "rpc" flag.
+    // Absent/false clears the mode for that session id; folded children leave it nil
+    // so they can never change the parent card's mode.
+    if agent == .pi, parentID == nil { e.background = raw["background"] as? Bool == true }
     e.title = parentID != nil ? nil : short(text(agent == .antigravity ? raw["conversationTitle"] : nil, raw["title"], raw["_title"]))
     let path = text(args?["Path"], args?["file_path"], args?["path"])
     let command = text(args?["CommandLine"], args?["command"], args?["cmd"])?.split(whereSeparator: \.isWhitespace).first.map(String.init)

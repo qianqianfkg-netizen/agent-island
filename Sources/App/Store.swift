@@ -1,6 +1,16 @@
 import Foundation
 import Shared
 
+enum BackgroundArchive {
+    static let key = "backgroundArchiveSeconds"
+    static let defaultValue = 5
+    static let options: [(title: String, value: Int)] = [
+        ("立即", 0), ("5 秒", 5), ("15 秒", 15), ("30 秒", 30), ("1 分钟", 60), ("永不", -1)
+    ]
+    // Negative means never; zero means immediately; positive values are seconds.
+    static func delay(_ value: Int) -> TimeInterval { value < 0 ? -1 : Double(value) }
+}
+
 enum Status: String {
     case running, pending, error, done
     var priority: Int {
@@ -24,7 +34,14 @@ struct Session: Identifiable {
     var pid: Int32?
     var host: String?
     var target: String?
+    // Explicitly reported by the Pi extension only when ctx.mode === "rpc".
+    var background = false
+    // Single background normal-completion deadline; nil when not scheduled.
+    var autoArchiveAt: Date?
     var unread: Bool { status == .done || status == .error }
+    var backgroundBadge: String? { background ? "后台" : nil }
+    // Background normal completions are silent by default; errors and pending still alert.
+    var defaultSilent: Bool { background && status == .done }
     // Incremented only by real activity after a terminal event. Duplicate terminal
     // events keep it, so a row the user has already clicked stays identifiable.
     var generation: UInt64 = 0
@@ -78,7 +95,7 @@ final class Store {
 
     func activate(_ names: Set<String>) {
         foreground = names
-        for s in sessions.values where s.status == .done && isFront(s.host) { archive(s.id) }
+        for s in sessions.values where s.status == .done && !s.background && isFront(s.host) { archive(s.id) }
     }
 
     private func isFront(_ host: String?) -> Bool {
@@ -121,6 +138,8 @@ final class Store {
         return values?.contains("等待回答问题") == true ? "等待回答问题" : values?.first
     }
     var timeout: TimeInterval = 1800 { didSet { scheduleExpiry() } }
+    // Background normal completion auto-archive delay. 0 = immediately, negative = never.
+    var backgroundArchive: TimeInterval = 5 { didSet { updateBackgroundDeadlines() } }
     private var expiry: DispatchSourceTimer?
     var counts: [Int] {
         sessions.values.reduce(into: [0, 0, 0]) { counts, item in
@@ -131,16 +150,41 @@ final class Store {
     private func scheduleExpiry() {
         expiry?.cancel()
         expiry = nil
-        guard let first = sessions.values.filter({ !$0.unread }).map(\.updated).min() else { return }
+        var next: Date?
+        for s in sessions.values {
+            let deadline: Date?
+            if let at = s.autoArchiveAt { deadline = at }
+            else if !s.unread { deadline = s.updated.addingTimeInterval(timeout) }
+            else { deadline = nil }
+            if let deadline, next == nil || deadline < next! { next = deadline }
+        }
+        guard let first = next else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(wallDeadline: .now() + max(0, timeout + first.timeIntervalSinceNow))
+        timer.schedule(wallDeadline: .now() + max(0, first.timeIntervalSinceNow))
         timer.setEventHandler { [weak self] in self?.expire() }
         expiry = timer
         timer.resume()
     }
 
+    private func updateBackgroundDeadlines() {
+        var immediate: [String] = []
+        for id in Array(sessions.keys) {
+            guard var s = sessions[id], s.background, s.status == .done else { continue }
+            if backgroundArchive < 0 { s.autoArchiveAt = nil }
+            else if backgroundArchive == 0 { immediate.append(id); continue }
+            else { s.autoArchiveAt = s.updated.addingTimeInterval(backgroundArchive) }
+            sessions[id] = s
+        }
+        for id in immediate { archive(id) }
+        scheduleExpiry()
+    }
+
     func expire(now: Date = Date()) {
-        for s in sessions.values where !s.unread && now.timeIntervalSince(s.updated) >= timeout { archive(s.id) }
+        for id in Array(sessions.keys) {
+            guard let s = sessions[id] else { continue }
+            if let at = s.autoArchiveAt, now >= at { archive(id) }
+            else if !s.unread && now.timeIntervalSince(s.updated) >= timeout { archive(id) }
+        }
         scheduleExpiry()
     }
 
@@ -202,8 +246,17 @@ final class Store {
         switch e.event {
         case .session_end:
             // The turn is closed, but a late completion should still be allowed through.
+            // A background normal completion keeps its scheduled deadline (even if Pi exits);
+            // its timer still removes the card, while error/pending stay for manual close.
             turns[e.key]?.activity = false
             if old?.unread != true { archive(e.key, timestamp: e.ts) }
+            else if let background = e.background, old?.background != background {
+                // A root Pi event can switch mode before Pi exits: an interactive card is no
+                // longer background, while an RPC card leaving its background countdown keeps it.
+                sessions[e.key]?.background = background
+                if !background { sessions[e.key]?.autoArchiveAt = nil }
+                scheduleExpiry()
+            }
             return
         case .session_start, .working, .tool_start, .tool_end: status = .running
         case .pending: status = .pending
@@ -229,6 +282,17 @@ final class Store {
         s.status = status
         s.updated = now
         s.timestamp = e.ts ?? s.timestamp
+        // Background is explicit Pi-RPC only. A root Pi event carries true/false, so the
+        // same session id switching to interactive/unknown clears the mode; folded child
+        // events leave background nil and never change the parent's mode.
+        if e.agent == .pi, let background = e.background { s.background = background }
+        // Any accepted event replaces the previous normal-completion countdown. Only a
+        // background Pi normal done schedules a new one; repeated done never reaches here.
+        s.autoArchiveAt = nil
+        if e.agent == .pi, s.background, status == .done {
+            if backgroundArchive == 0 { archive(e.key, timestamp: s.timestamp); return }
+            if backgroundArchive > 0 { s.autoArchiveAt = now.addingTimeInterval(backgroundArchive) }
+        }
         if e.agent == .antigravity, let host = e.host_app,
            AntigravityInfo.folder(for: host) != AntigravityInfo.folder(for: s.host) {
             s.agyInfo = nil
@@ -242,7 +306,7 @@ final class Store {
         if let pid = e.pid, pid > 1 { s.pid = pid }
         s.host = e.host_app ?? s.host
         s.target = e.terminal_target ?? s.target
-        if status == .done && isFront(s.host) { archive(s.id, timestamp: s.timestamp); return }
+        if status == .done && !s.background && isFront(s.host) { archive(s.id, timestamp: s.timestamp); return }
         sessions[e.key] = s
         scheduleExpiry()
         changed(old?.status != status && status != .running ? s : nil)

@@ -109,7 +109,7 @@ struct IslandView: View {
 
     func line(_ s: Session) -> some View {
         let project = s.project, detail = s.detail
-        let hint = [s.chatTitle, s.activity, "切回 \(s.host ?? s.agent.name)"]
+        let hint = [s.chatTitle, s.activity, s.background ? "后台任务" : "切回 \(s.host ?? s.agent.name)"]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         return HStack(spacing: 4) {
             Button { select(s) } label: {
@@ -122,6 +122,7 @@ struct IslandView: View {
                         HStack(spacing: 7) {
                             Text(project.isEmpty ? s.agent.name : project).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
                             if !project.isEmpty { Text(s.agent.name).font(.system(size: 11)).foregroundStyle(.white.opacity(0.69)).fixedSize() }
+                            if let badge = s.backgroundBadge { Text(badge).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).padding(.horizontal, 5).padding(.vertical, 1).background(Color.white.opacity(0.14), in: Capsule()).fixedSize() }
                         }
                         Text(detail.isEmpty ? s.status.label : detail).font(.system(size: 12)).foregroundStyle(.white.opacity(0.75)).truncationMode(.middle)
                     }.lineLimit(1)

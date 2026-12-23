@@ -449,6 +449,243 @@ func testDuplicateTerminalAllAgents() {
 }
 testDuplicateTerminalAllAgents()
 
+// background-rpc-regression:start
+func testBackgroundPi() {
+    let store = Store()
+    let t0 = Date()
+    store.backgroundArchive = 5
+    check(store.backgroundArchive, 5)
+    check(BackgroundArchive.options.map(\.value), [0, 5, 15, 30, 60, -1])
+    check(BackgroundArchive.defaultValue, 5)
+    func event(_ id: String, _ kind: Event.Kind, background: Bool? = true, ts: Int64 = 1) -> Event {
+        var e = Event(agent: .pi, id: id, event: kind)
+        e.background = background
+        e.ts = ts
+        e.host_app = "com.apple.Terminal"
+        e.workspace = "/tmp/pi"
+        return e
+    }
+    // Background Pi completion stays visible when the host becomes foreground,
+    // is marked with a badge, keeps the three counts, and is silent by default.
+    store.activate(["com.apple.terminal"])
+    store.apply(event("bg", .working, ts: 1), now: t0)
+    store.apply(event("bg", .done, ts: 2), now: t0.addingTimeInterval(1))
+    check(store.counts, [0, 0, 1])
+    store.activate(["com.apple.terminal"])
+    check(store.counts, [0, 0, 1])
+    let done = store.sessions["pi:bg"]!
+    check(done.background, true)
+    check(done.backgroundBadge, "后台")
+    check(done.defaultSilent, true)
+    check(done.autoArchiveAt, t0.addingTimeInterval(6))
+    // Duplicate completion keeps the original deadline (no renewal).
+    let duplicate = event("bg", .done, ts: 3)
+    store.apply(duplicate, now: t0.addingTimeInterval(4))
+    check(store.sessions["pi:bg"]?.autoArchiveAt, t0.addingTimeInterval(6))
+    // Before the 5-second deadline the card remains.
+    store.expire(now: t0.addingTimeInterval(5.9))
+    check(store.counts, [0, 0, 1])
+    // Pi exiting keeps the scheduled archive; it cannot leave a permanent card.
+    store.apply(event("bg", .session_end, ts: 4), now: t0.addingTimeInterval(5.95))
+    check(store.counts, [0, 0, 1])
+    store.expire(now: t0.addingTimeInterval(6))
+    check(store.counts, [0, 0, 0])
+
+    // A new activity cancels the old countdown promptly; old timer cannot archive it.
+    store.apply(event("turn", .working, ts: 10), now: t0)
+    store.apply(event("turn", .done, ts: 11), now: t0.addingTimeInterval(1))
+    store.apply(event("turn", .working, ts: 12), now: t0.addingTimeInterval(2))
+    check(store.sessions["pi:turn"]?.autoArchiveAt, nil)
+    store.expire(now: t0.addingTimeInterval(6))
+    check(store.sessions["pi:turn"]?.status, .running)
+    store.apply(event("turn", .done, ts: 13), now: t0.addingTimeInterval(10))
+    check(store.sessions["pi:turn"]?.autoArchiveAt, t0.addingTimeInterval(15))
+    store.expire(now: t0.addingTimeInterval(14.9))
+    check(store.sessions["pi:turn"]?.status, .done)
+    store.expire(now: t0.addingTimeInterval(15))
+    check(store.sessions["pi:turn"] == nil, true)
+
+    // Errors and pending never get the short background countdown; they still alert
+    // and remain until manually closed (or the ordinary alert lifecycle).
+    store.apply(event("err", .working, ts: 20), now: t0)
+    store.apply(event("err", .error, ts: 21), now: t0)
+    check(store.sessions["pi:err"]?.autoArchiveAt, nil)
+    check(store.sessions["pi:err"]?.defaultSilent, false)
+    store.expire(now: t0.addingTimeInterval(3600))
+    check(store.sessions["pi:err"]?.status, .error)
+    store.apply(event("wait", .pending, ts: 22), now: t0)
+    check(store.sessions["pi:wait"]?.autoArchiveAt, nil)
+    // No short background countdown; pending keeps the ordinary quiet-archive timeout.
+    store.expire(now: t0.addingTimeInterval(60))
+    check(store.sessions["pi:wait"]?.status, .pending)
+    // session_end after an error/pending must not pretend it was a normal completion.
+    store.apply(event("err", .session_end, ts: 23), now: t0.addingTimeInterval(3601))
+    check(store.sessions["pi:err"]?.status, .error)
+    store.archive("pi:err"); store.archive("pi:wait")
+    check(store.counts, [0, 0, 0])
+
+    // Immediate archives at once; never keeps the card indefinitely.
+    store.backgroundArchive = 0
+    store.apply(event("now", .working, ts: 30), now: t0)
+    store.apply(event("now", .done, ts: 31), now: t0)
+    check(store.sessions["pi:now"] == nil, true)
+    store.backgroundArchive = -1
+    store.apply(event("never", .working, ts: 40), now: t0)
+    store.apply(event("never", .done, ts: 41), now: t0)
+    check(store.sessions["pi:never"]?.autoArchiveAt, nil)
+    store.expire(now: t0.addingTimeInterval(100000))
+    check(store.sessions["pi:never"]?.status, .done)
+    store.archive("pi:never")
+
+    // Switching the persisted preference re-evaluates existing background completions.
+    store.backgroundArchive = 5
+    store.apply(event("pref", .working, ts: 50), now: t0)
+    store.apply(event("pref", .done, ts: 51), now: t0)
+    store.backgroundArchive = 0
+    check(store.sessions["pi:pref"] == nil, true)
+    check(store.backgroundArchive, 0)
+
+    // Ordinary Pi, unknown/absent background, and other agents keep prior behavior:
+    // foreground completion archives, and no background countdown or badge appears.
+    store.backgroundArchive = 5
+    store.activate(["com.apple.terminal"])
+    let plainPi = event("plain", .done, background: false, ts: 60)
+    store.apply(plainPi, now: t0)
+    check(store.sessions["pi:plain"] == nil, true)
+    let omitted = event("omitted", .done, background: nil, ts: 61)
+    store.apply(omitted, now: t0)
+    check(store.sessions["pi:omitted"] == nil, true)
+    var other = Event(agent: .claude, id: "c", event: .done)
+    other.ts = 62; other.host_app = "com.apple.Terminal"; other.background = true
+    store.apply(other, now: t0)
+    check(store.sessions["claude:c"] == nil, true)
+    store.activate([])
+    var visiblePi = event("plain", .working, background: nil, ts: 63)
+    store.apply(visiblePi, now: t0)
+    visiblePi.event = .done; visiblePi.ts = 64
+    store.apply(visiblePi, now: t0.addingTimeInterval(1))
+    let row = store.sessions["pi:plain"]!
+    check(row.background, false)
+    check(row.backgroundBadge, nil)
+    check(row.defaultSilent, false)
+    check(row.autoArchiveAt, nil)
+    store.expire(now: t0.addingTimeInterval(1000))
+    check(store.sessions["pi:plain"]?.status, .done)
+    store.archive("pi:plain")
+
+    // Same session id switching from RPC to ordinary/unknown mode must not keep the
+    // background auto-archive or badge; a folded child event keeps the parent's mode.
+    store.backgroundArchive = 5
+    store.activate(["com.apple.terminal"])
+    store.apply(event("switch", .working, background: true, ts: 70), now: t0)
+    store.apply(event("switch", .done, background: true, ts: 71), now: t0.addingTimeInterval(1))
+    check(store.sessions["pi:switch"]?.background, true)
+    check(store.sessions["pi:switch"]?.autoArchiveAt, t0.addingTimeInterval(6))
+    // Folded child event (background nil) must not clear the parent's background mode.
+    store.apply(event("switch", .working, background: nil, ts: 72), now: t0.addingTimeInterval(2))
+    check(store.sessions["pi:switch"]?.background, true)
+    // Same id now reports an ordinary interactive completion: no background countdown,
+    // and the foreground host archives it like any other ordinary Pi card.
+    store.apply(event("switch", .working, background: false, ts: 73), now: t0.addingTimeInterval(3))
+    check(store.sessions["pi:switch"]?.background, false)
+    check(store.sessions["pi:switch"]?.autoArchiveAt, nil)
+    store.apply(event("switch", .done, background: false, ts: 74), now: t0.addingTimeInterval(4))
+    check(store.sessions["pi:switch"] == nil, true)
+    // Unknown mode roots also report explicit background:false from the Pi probe,
+    // which clears the countdown without turning it into a foreground archive.
+    store.activate([])
+    store.apply(event("switch2", .working, background: true, ts: 80), now: t0)
+    store.apply(event("switch2", .done, background: true, ts: 81), now: t0.addingTimeInterval(1))
+    check(store.sessions["pi:switch2"]?.autoArchiveAt, t0.addingTimeInterval(6))
+    store.apply(event("switch2", .working, background: false, ts: 82), now: t0.addingTimeInterval(2))
+    check(store.sessions["pi:switch2"]?.background, false)
+    check(store.sessions["pi:switch2"]?.autoArchiveAt, nil)
+    store.apply(event("switch2", .done, background: false, ts: 83), now: t0.addingTimeInterval(3))
+    check(store.sessions["pi:switch2"]?.autoArchiveAt, nil)
+    check(store.sessions["pi:switch2"]?.defaultSilent, false)
+    store.expire(now: t0.addingTimeInterval(6))
+    check(store.sessions["pi:switch2"]?.status, .done)
+    store.archive("pi:switch2")
+    // A folded child event cannot change an interactive parent card into background;
+    // the root completion carries explicit background:false.
+    store.apply(event("parent", .working, background: false, ts: 90), now: t0)
+    store.apply(event("parent", .tool_start, background: nil, ts: 91), now: t0.addingTimeInterval(1))
+    check(store.sessions["pi:parent"]?.background, false)
+    store.apply(event("parent", .done, background: false, ts: 92), now: t0.addingTimeInterval(2))
+    check(store.sessions["pi:parent"]?.background, false)
+    check(store.sessions["pi:parent"]?.autoArchiveAt, nil)
+    store.archive("pi:parent")
+    // A folded child tool activity leaves the background parent mode intact but cancels
+    // the previous countdown; the next root RPC completion starts a fresh 5s countdown.
+    store.activate([])
+    store.apply(event("parentbg", .working, background: true, ts: 93), now: t0)
+    store.apply(event("parentbg", .done, background: true, ts: 94), now: t0.addingTimeInterval(1))
+    check(store.sessions["pi:parentbg"]?.autoArchiveAt, t0.addingTimeInterval(6))
+    store.apply(event("parentbg", .tool_start, background: nil, ts: 95), now: t0.addingTimeInterval(2))
+    check(store.sessions["pi:parentbg"]?.background, true)
+    check(store.sessions["pi:parentbg"]?.backgroundBadge, "后台")
+    check(store.sessions["pi:parentbg"]?.autoArchiveAt, nil)
+    store.apply(event("parentbg", .done, background: true, ts: 96), now: t0.addingTimeInterval(3))
+    check(store.sessions["pi:parentbg"]?.background, true)
+    check(store.sessions["pi:parentbg"]?.backgroundBadge, "后台")
+    check(store.sessions["pi:parentbg"]?.autoArchiveAt, t0.addingTimeInterval(8))
+    store.expire(now: t0.addingTimeInterval(6))
+    check(store.sessions["pi:parentbg"] != nil, true)
+    store.expire(now: t0.addingTimeInterval(8))
+    check(store.sessions["pi:parentbg"] == nil, true)
+    // An RPC completion whose exit reports an interactive/unknown mode loses the
+    // background countdown instead of auto-archiving as background.
+    store.apply(event("exit", .working, background: true, ts: 100), now: t0)
+    store.apply(event("exit", .done, background: true, ts: 101), now: t0.addingTimeInterval(1))
+    store.apply(event("exit", .session_end, background: false, ts: 102), now: t0.addingTimeInterval(2))
+    check(store.sessions["pi:exit"]?.background, false)
+    check(store.sessions["pi:exit"]?.autoArchiveAt, nil)
+    store.expire(now: t0.addingTimeInterval(6))
+    check(store.sessions["pi:exit"]?.status, .done)
+    store.archive("pi:exit")
+    // RPC exit with no mode report keeps the original background deadline.
+    store.apply(event("exit2", .working, background: true, ts: 110), now: t0)
+    store.apply(event("exit2", .done, background: true, ts: 111), now: t0.addingTimeInterval(1))
+    store.apply(event("exit2", .session_end, background: nil, ts: 112), now: t0.addingTimeInterval(2))
+    check(store.sessions["pi:exit2"]?.background, true)
+    check(store.sessions["pi:exit2"]?.autoArchiveAt, t0.addingTimeInterval(6))
+    store.expire(now: t0.addingTimeInterval(6))
+    check(store.sessions["pi:exit2"] == nil, true)
+}
+testBackgroundPi()
+// background-rpc-regression:end
+
+// Real single timer regression: default 5s background deadline fires on the main queue,
+// and cancelling/replacing a completion uses one timer without polling.
+func testBackgroundTimer() {
+    let store = Store()
+    check(store.backgroundArchive, 5)
+    store.backgroundArchive = 0.15
+    func event(_ kind: Event.Kind, ts: Int64) -> Event {
+        var e = Event(agent: .pi, id: "timer", event: kind)
+        e.background = true; e.ts = ts
+        return e
+    }
+    func advance(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    store.apply(event(.working, ts: 1))
+    store.apply(event(.done, ts: 2))
+    check(store.counts, [0, 0, 1])
+    advance(0.05)
+    check(store.counts, [0, 0, 1])
+    advance(0.25)
+    check(store.counts, [0, 0, 0])
+    // New activity before the deadline cancels the old timer.
+    store.apply(event(.working, ts: 3))
+    store.apply(event(.done, ts: 4))
+    advance(0.05)
+    store.apply(event(.working, ts: 5))
+    advance(0.3)
+    check(store.sessions["pi:timer"]?.status, .running)
+    store.apply(event(.session_end, ts: 6))
+    check(store.sessions["pi:timer"] == nil, true)
+}
+testBackgroundTimer()
+
 func testSocketPressure() {
     var pair = [Int32](repeating: -1, count: 2)
     check(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)

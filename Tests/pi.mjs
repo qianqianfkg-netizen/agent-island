@@ -43,6 +43,8 @@ const emit = (name, event, ctx) => handlers.get(name)(event, ctx)
 const ctx = { cwd: '/tmp/pi', sessionManager: { getSessionId: () => 's1', getSessionName: () => '任务甲' } }
 const childCtx = { cwd: '/tmp/pi', sessionManager: { getSessionId: () => 'child-1' } }
 const started = Date.now()
+const rpcCtx = { ...ctx, mode: 'rpc' }
+const rpcChildCtx = { ...childCtx, mode: 'rpc' }
 
 // Startup alone must not create a running card: no session_start hook is registered.
 assert(!handlers.has('session_start'))
@@ -118,10 +120,61 @@ r = await waitFor(13)
 assert.equal(r.call_id, 'c4')
 assert.equal(records.length, 13)
 
-await emit('session_shutdown', { reason: 'quit' }, ctx)
+// RPC background marker is explicit: only ctx.mode === "rpc" sets it.
+// hasUI (true in both TUI and RPC), argv, env and session content are never read.
+emit('agent_start', {}, rpcCtx)
 r = await waitFor(14)
+assert.equal(r.event, 'working')
+assert.equal(r.background, true)
+assert.equal(r.session_id, 'pi:s1')
+assert.equal(r.mode, undefined)
+assert.equal(r.hasUI, undefined)
+emit('tool_execution_start', { toolCallId: 'r1', toolName: 'bash', args: { command: 'git status' } }, rpcCtx)
+r = await waitFor(15)
+assert.equal(r.background, true)
+emit('ui_prompt_start', { kind: 'confirm', title: 'SECRET?' }, rpcCtx)
+r = await waitFor(16)
+assert.equal(r.event, 'pending')
+assert.equal(r.background, true)
+emit('ui_prompt_end', {}, rpcCtx)
+r = await waitFor(17)
+assert.equal(r.background, true)
+// An aborted run must not report normal done (it maps to session_end).
+emit('agent_start', {}, rpcCtx)
+r = await waitFor(18)
+emit('agent_settled', { aborted: true }, rpcCtx)
+r = await waitFor(19)
+assert.equal(r.event, 'session_end')
+assert.equal(r.background, true)
+// Normal RPC completion is explicitly marked background done.
+emit('agent_start', {}, rpcCtx)
+r = await waitFor(20)
+emit('agent_settled', { aborted: false }, rpcCtx)
+r = await waitFor(21)
+assert.equal(r.event, 'done')
+assert.equal(r.background, true)
+// Interactive ctx (mode tui) and unknown/missing mode roots pass through the probe
+// with explicit background:false, never true or omitted.
+emit('agent_start', {}, { ...ctx, mode: 'tui' })
+r = await waitFor(22)
+assert.equal(r.background, false)
+emit('agent_start', {}, { cwd: '/tmp/pi', sessionManager: ctx.sessionManager, hasUI: true })
+r = await waitFor(23)
+assert.equal(r.background, false)
+emit('agent_start', {}, { cwd: '/tmp/pi', sessionManager: ctx.sessionManager, mode: 'unknown' })
+r = await waitFor(24)
+assert.equal(r.background, false)
+// A folded child process in RPC must not mark the interactive parent card background.
+process.env.PI_SUBAGENT_PARENT_SESSION = 's1'
+emit('tool_execution_start', { toolCallId: 'k2', toolName: 'read', args: { path: '/tmp/a/y' } }, rpcChildCtx)
+r = await waitFor(25)
+assert.equal(r.session_id, 'pi:s1')
+assert.equal(r.background, undefined)
+delete process.env.PI_SUBAGENT_PARENT_SESSION
+await emit('session_shutdown', { reason: 'quit' }, ctx)
+r = await waitFor(26)
 assert.equal(r.event, 'session_end')
 assert.equal(r.session_id, 'pi:s1')
 assert(Date.now() - started < 5000)
 server.close()
-console.log('Pi extension mapping and folding passed')
+console.log('Pi extension mapping, RPC background marker and folding passed')

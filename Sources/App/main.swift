@@ -88,9 +88,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) { server?.stop() }
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        prefs.register(defaults: ["minutes": 30])
+        prefs.register(defaults: ["minutes": 30, BackgroundArchive.key: BackgroundArchive.defaultValue])
         prefs.removeObject(forKey: "seconds") // retired approval-guess setting
         store.timeout = Double(prefs.integer(forKey: "minutes")) * 60
+        store.backgroundArchive = BackgroundArchive.delay(prefs.integer(forKey: BackgroundArchive.key))
         store.changed = { [weak self] notice in self?.refresh(notice) }
         do { server = try Server { [weak self] in self?.store.apply($0) } }
         catch { NSLog("Agent Island: %@", error.localizedDescription); NSApp.terminate(nil); return }
@@ -174,6 +175,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 row.state = prefs.integer(forKey: key) == value ? .on : .off
             }
         }
+        // Background Pi normal completion only: immediate, 5s (default), 15s, 30s, 1m, never.
+        let bgSub = NSMenu()
+        menu.addItem(withTitle: "后台任务完成后归档", action: nil, keyEquivalent: "").submenu = bgSub
+        let bgValue = prefs.integer(forKey: BackgroundArchive.key)
+        for (title, value) in BackgroundArchive.options {
+            let row = bgSub.addItem(withTitle: title, action: #selector(setBackgroundArchive), keyEquivalent: "")
+            row.target = self; row.tag = value
+            row.state = bgValue == value ? .on : .off
+        }
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 Agent Island", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
@@ -191,10 +201,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         prefs.set(sender.tag, forKey: key)
         store.timeout = Double(prefs.integer(forKey: "minutes")) * 60
     }
+    @objc func setBackgroundArchive(_ sender: NSMenuItem) {
+        prefs.set(sender.tag, forKey: BackgroundArchive.key)
+        store.backgroundArchive = BackgroundArchive.delay(sender.tag)
+    }
 
     func refresh(_ notice: Session?) {
         if let s = notice {
-            if !prefs.bool(forKey: "muted"), !prefs.bool(forKey: "silent." + s.status.rawValue), getenv("ISLAND_TEST") == nil {
+            // Background Pi normal completion is silent by default; errors and pending
+            // still alert, as do foreground agents' completions.
+            if !prefs.bool(forKey: "muted"), !prefs.bool(forKey: "silent." + s.status.rawValue), getenv("ISLAND_TEST") == nil,
+               !s.defaultSilent {
                 NSSound(named: s.status == .pending ? "Funk" : s.status == .error ? "Basso" : "Glass")?.play()
             }
             preview?.cancel()

@@ -64,6 +64,9 @@ extension AppDelegate {
     }
 
     func select(_ s: Session) {
+        hover(false)
+        // Background Pi runs headlessly (RPC): there is no readable window to jump back to.
+        if s.background { store.archiveOpened(s); return }
         let apps = NSWorkspace.shared.runningApplications
         let app = s.destination(in: apps, aliases: aliases, bundleID: \.bundleIdentifier)
         let parts = (s.target ?? "").split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
@@ -85,7 +88,6 @@ extension AppDelegate {
             }
             if p.executableURL != nil { try? p.run() }
         }
-        hover(false)
         guard let app else { return }
         let workspace = NSWorkspace.shared
         let previous = workspace.frontmostApplication

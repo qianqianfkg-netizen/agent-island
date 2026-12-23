@@ -48,6 +48,10 @@ export default function (pi) {
     // pi-subagents child processes inherit the root parent session id; fold into the parent card.
     const parent = process.env.PI_SUBAGENT_PARENT_SESSION
     if (parent) payload.root_session_id = parent
+    // Only an explicit ctx.mode === "rpc" marks a background task. Never guess from
+    // hasUI, argv, environment or session content; folded children must not turn an
+    // interactive parent card into a background card.
+    if (!parent && ctx?.mode === 'rpc') payload.background = true
     return payload
   }
 
@@ -59,9 +63,14 @@ export default function (pi) {
     if (message?.role === 'assistant' && message.stopReason === 'error') lastError = true
   })
   pi.on('agent_settled', (event, ctx) => {
-    const failed = lastError && !event?.aborted
+    const aborted = event?.aborted === true
+    const failed = lastError && !aborted
     lastError = false
-    send(failed ? 'error' : 'done', base(ctx))
+    const payload = base(ctx)
+    // For background RPC runs an abort is not a normal success: close the card
+    // instead of reporting done. Ordinary Pi/unknown modes keep prior behavior.
+    if (aborted && payload.background) return send('session_end', payload)
+    send(failed ? 'error' : 'done', payload)
   })
   pi.on('tool_execution_start', (event, ctx) => {
     send('tool_start', base(ctx, { tool: event.toolName, call_id: event.toolCallId, tool_input: safeInput(event.args) }))

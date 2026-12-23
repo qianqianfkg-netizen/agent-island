@@ -175,8 +175,22 @@ with socket.socket(socket.AF_UNIX) as server:
             'tool_end','--agent','pi','--event','tool_end',summary=None)
     receive(dict(session_id='p1',cwd='/tmp/pi',summary='等待确认',title='任务甲'),
             'pending','--agent','pi','--event','pending',summary='等待确认',title='任务甲')
-    receive(dict(session_id='p1',cwd='/tmp/pi',root_session_id='parent-9',tool='read',tool_input={'path':'/tmp/a/x'}),
-            'tool_start','--agent','pi','--event','tool_start',session_id='pi:parent-9')
+    # Explicit RPC background flag travels from Pi extension payload to the app event.
+    receive(dict(session_id='p1',cwd='/tmp/pi',background=True,tool='bash',call_id='b1'),
+            'tool_start','--agent','pi','--event','tool_start',session_id='pi:p1',background=True)
+    receive(dict(session_id='p1',cwd='/tmp/pi',background=True),
+            'done','--agent','pi','--event','done',session_id='pi:p1',background=True)
+    # Absent/false background on ordinary Pi is an explicit interactive mode, and
+    # background claims from other agents must not create a background card.
+    receive(dict(session_id='p2',cwd='/tmp/pi',tool='bash',call_id='b2'),
+            'tool_start','--agent','pi','--event','tool_start',session_id='pi:p2',background=False)
+    receive(dict(session_id='p2',cwd='/tmp/pi',background=False),
+            'done','--agent','pi','--event','done',session_id='pi:p2',background=False)
+    receive(dict(data, conversationId='bg-other', background=True),
+            'tool_start','--agent','claude',session_id='claude:bg-other',background=None)
+    # Folded Pi child activity must not turn an interactive parent card background.
+    receive(dict(session_id='child-bg',cwd='/tmp/pi',background=True,root_session_id='parent-9',tool='read',tool_input={'path':'/tmp/a/x'}),
+            'tool_start','--agent','pi','--event','tool_start',session_id='pi:parent-9',background=None)
     receive_none(dict(session_id='p1',cwd='/tmp/pi',root_session_id='parent-9'),'--agent','pi','--event','done')
     show('connected', [receive(data,'tool_start') for _ in range(50)])
     payload = json.dumps(dict(data,hookEventName='PostToolUse',error='SECRET',toolCall=dict(name='write_file',args={'content':'SECRET'+'a'*65536}))).encode()

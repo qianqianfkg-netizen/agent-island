@@ -21,6 +21,8 @@ package struct Event: Codable {
     package var terminal_target: String?
     package var ts: Int64?
     package var call_id: String?
+    // True only when a Pi extension explicitly observes ctx.mode === "rpc".
+    package var background: Bool?
 
     package init(agent: Agent, id: String, event: Kind) {
         self.agent = agent

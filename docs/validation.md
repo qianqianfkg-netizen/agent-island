@@ -5,7 +5,8 @@
 - 基于 [notch-island 6217ed2](https://github.com/MANISH007700/notch-island/tree/6217ed2)，保留 AppKit 非激活 Panel、SwiftUI、进程祖先识别、WezTerm/tmux 定位方案、图标与 MIT 声明。去掉额度采集、状态栏命令改写、审批回传、快捷键、全局鼠标监听、定期进程/日志扫描与动画循环。上游无 SwiftPM 清单，原版 `@State` 在本机 CLT 缺少 SwiftUIMacros，因此使用按事件更新的视图快照。
 - SwiftPM 构建 `NotchIsland` 和 `notch-island-hook`；应用包随附两个 JS 集成。不依赖第三方服务。监听 `~/.notch-island/run/island.sock`（0600），附带实例锁。DispatchSource 非阻塞收取，单行 16 KiB，最多 128 条并发连接，短连接 1 秒到期。无服务端写回、落盘重放或失败重试。请勿向不可信进程共享当前用户权限。
 - 单行 NDJSON v1：`agent` + `session_id` 去重，`event` 必需；`workspace/title/tool/summary/pid/host_app/terminal_target/ts` 按可得信息提供。`ts` 为毫秒；扩展 `call_id` 关联并行工具。拒绝未知版本和空 ID。仅用工具名称、文件名或少量安全命令名，不传完整命令、提示词、回答、工具结果、原始报错。目录、工具名、文件名仍可能包含敏感信息。状态仅驻内存。
-- `session_start/working/tool_start/tool_end` → 运行；`pending/error/done` → 待确认、报错、完成未读。`session_end` 只保留未读。后台完成、进入待处理或出错才触发预览；切回宿主清掉该应用全部完成条目，不清错误。未知宿主无法静默，前台识别精度为应用而非标签页。普通终端只激活应用；WezTerm/tmux 根据继承的分屏标识尝试定位。
+- `session_start/working/tool_start/tool_end` → 运行；`pending/error/done` → 待确认、报错、完成未读。`session_end` 只保留未读。后台完成、进入待处理或出错才触发预览；切回宿主清掉该应用全部完成条目，不清错误；带 `background` 的 Pi 卡片不受前台清理与静默影响。未知宿主无法静默，前台识别精度为应用而非标签页。普通终端只激活应用；WezTerm/tmux 根据继承的分屏标识尝试定位。
+- 后台 Pi（RPC）仅在 `ctx.mode === "rpc"` 标记（不读取 `hasUI`、命令行、环境或会话内容），探针仅对 Pi 且非折叠子会话传递该字段：根事件携带显式 true/false，折叠子事件不携带。卡片显示轻量“后台”标识并保留三个计数；点击在运行 tmux/WezTerm 跳转前即归档已读并返回，不尝试回跳。后台正常完成默认静音，按菜单持久化“后台任务完成后归档”（立即/5 秒默认/15 秒/30 秒/1 分钟/永不）单次定时归档；任何新活动取消旧倒计时，重复完成不续期，退出保留既定截止并不致永久残留。错误、待处理不套用短倒计时；按 `session_end` 的中止不视为正常完成。同一 session id 切回普通交互或未知模式后清除后台标记与短倒计时（不再沿用后台自动归档），折叠子会话不改变父会话模式。普通 Pi、未知模式及其他 Agent 不变。
 - 主屏固定 `NSScreen.screens.first`；有刘海时两侧留空。仅展开时显示动态时长。静默归档对运行或待处理使用最近截止点的单次任务，默认 30 分钟。悬停才对运行和待处理条目做 `kill(pid,0)`，未读保留。Antigravity 没有审批 Hook，不再用 tool_start 超时猜测“疑似等待审批”：长耗时命令只保持运行态。`ask_question` 与显式 `.pending` 事件（如 Claude 的 PermissionRequest、DSH 审批）才是真实待处理信号；有 `call_id` 时按调用 ID 区分并行问题，无 ID 时按工具名关联、同名并发无法精确区分；`PostInvocation` 只结束本次调用，`Stop` 才判定完成。
 - Antigravity 行出现或收到事件更新时，后台按会话 ID 只读查询 `~/.gemini/{antigravity,antigravity-ide}/conversation_summaries.db` 的 `workspace_uris` 和 `title`。首个本地工作区目录名作项目名，不是自定义项目别名；第二行优先显示聊天标题，审批、错误和工具失败优先提示。悬停提示保留工具信息。标题可能包含敏感信息，会出现在展开面板和自动预览中；不查正文或预览字段。索引缺失或版本不兼容时使用事件字段，不猜测最近会话，不轮询。
 - Codex 行展开时按会话 ID 在后台只读查询 `~/.codex/state_<n>.sqlite` 的 `threads.name`（只取最高数字版本；WAL 需配套 `-shm`，否则用 immutable 快照；只规范化 HOME 再拼路径，避免 `realpath` 解开库文件链接使 SQLite NOFOLLOW 失效）。`threads.title` 可能就是首条提示词，绝不读取。第一行固定为事件 `cwd` 的工作区目录名（不受 Hook 标题影响），第二行是确认的会话名，悬停显示会话名与工具/活动，待处理和出错仍优先。行再次展开或收到新事件时都按 ID 重读：改名刷新为新名，名称清空时移除旧名且不回退旧版本库；索引缺失、DB 异常或注入式 ID 仍回退原工具/状态，不猜最近会话、不读提示词/首条消息/预览、不轮询。晚到或已被新事件取代的查询结果按行版本丢弃。
@@ -68,3 +69,10 @@ swift build
 ```
 
 悬停回归需走真实鼠标事件，`Tests/panel.py` 的信号切换会绕过跟踪区。有运行中会话、无通知预览时，将指针移入胶囊中央或下缘，停留 2 秒：应只展开一次。移到会话行应保持展开，移出面板应收起；再快速移入移出，最终应保持收起。
+
+## 后台 Pi（RPC）隔离回归
+
+- Pi 扩展：仅在 `ctx.mode === "rpc"` 时附带 `background: true`；`hasUI: true`、缺少 mode、未知 mode、普通交互 ctx 及折叠子会话不附带。RPC 正常 settle 为 `done`+`background`；`aborted: true` 的 RPC 回合映射为 `session_end`，不冒充正常完成；普通交互模式行为保持原样。
+- 探针：`--agent pi` 的 `background: true` 透传为事件字段；缺失/false、其他 Agent 的 background 声明、以及带 `root_session_id`/父会话的折叠子事件均不产生后台卡片。
+- App Store：带后台标记的 Pi 正常完成在宿主前台仍保留并进入已完成计数；默认 5 秒单次定时后自动归档，重复完成不续期，新活动取消旧定时，5 秒前的 `session_end`（退出/中止）保留既定截止后仍自动归档；立即为 0 秒立即归档，永不保留；错误与待处理无短倒计时且保留提醒（错误/待处理不静音）；同 ID 由 RPC 切到普通交互/未知模式（含 `session_end` 携带显式模式）清除后台标记与短倒计时，折叠子事件不改变父会话模式；普通 Pi/其他 Agent 无后台标识、无自动归档、仍按原先前台完成归档；真实主队列定时器（缩短为 0.15 秒测试）验证到点归档与新活动取消。
+- 未实机验证：未在真实 Codex/AGY MCP 宿主中拉起 Pi RPC 子进程，未观察真实卡片徽标/菜单点击/提示音，未验证真实客户端退出时序。以上均为隔离临时 HOME/Socket 断言结果。
