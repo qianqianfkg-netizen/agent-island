@@ -90,15 +90,15 @@ struct Registry {
         return existing != current
     }
     private func piUpgradeError() -> SetupError {
-        SetupError("检测到旧版 Pi 扩展（已由 Agent Island 安装），未自动覆盖。升级方法：先执行 ./install.sh disconnect pi 移除旧版，再执行 ./install.sh connect pi 安装新版；原配置与备份保留。")
+        SetupError("检测到旧版 Pi 扩展（已由 Agent Island 安装），未自动覆盖。升级方法：在菜单中先点“移除旧版扩展…”，再点“一键接入…”；或执行 ./install.sh disconnect pi 移除旧版，再执行 ./install.sh connect pi 安装新版。原配置与备份保留。")
     }
     private func piManualError() -> SetupError {
         let path = config(.pi).path
-        return SetupError("检测到 Pi 扩展已被手动修改，未自动覆盖或删除。恢复方法：先自行备份当前文件到新的备份路径（不要覆盖已有备份），再手动移走或删除 \(path)；如存在旧安装收据，先执行 ./install.sh disconnect pi 清理，再执行 ./install.sh connect pi 安装新版；不会改写或删除手改内容，也不会覆盖已有备份。")
+        return SetupError("检测到 Pi 扩展已被手动修改，未自动覆盖或删除。恢复方法：先自行备份当前文件到新的备份路径（不要覆盖已有备份），再手动移走或删除 \(path)；如存在旧安装收据，先执行 ./install.sh disconnect pi 清理，再执行 ./install.sh connect pi 安装新版（菜单中也可先“移除旧版扩展…”再“一键接入…”）；不会改写或删除手改内容，也不会覆盖已有备份。")
     }
     private func piLegacyError() -> SetupError {
         let path = config(.pi).path
-        return SetupError("检测到已有 Pi 扩展文件（无安装收据或非本次安装），未自动覆盖。恢复方法：先自行备份当前文件到新的备份路径（不要覆盖已有备份），再手动移走或删除 \(path)，然后执行 ./install.sh connect pi 安装新版；不会自动改写或覆盖备份。")
+        return SetupError("检测到已有 Pi 扩展文件（无安装收据或非本次安装），未自动覆盖。恢复方法：先自行备份当前文件到新的备份路径（不要覆盖已有备份），再手动移走或删除 \(path)，然后执行 ./install.sh connect pi（或在菜单中点“一键接入…”）安装新版；不会自动改写或覆盖备份。")
     }
     private func handler(_ a: Agent, _ event: String) -> JSON {
         let bin = "\"$HOME/.notch-island/bin/notch-island-hook\""
@@ -286,5 +286,32 @@ struct Registry {
             try atomicWrite(output, to: file)
             chmod(file.path, 0o600)
         } catch { try? fm.removeItem(at: marker); throw error }
+    }
+
+    // Menu-confirmed connect/disconnect path. Probe installation happens only after the
+    // user confirms; a failed config write rolls back a newly created probe link.
+    func attach(_ a: Agent, appURL: URL) throws {
+        guard a != .dsh else { throw SetupError("请通过 DSH 插件管理器操作") }
+        let probe = Probe(root: root)
+        let created = try probe.ensure(app: appURL)
+        do { try change(a, remove: false) }
+        catch {
+            if created { _ = probe.removeIfOwned(app: appURL) }
+            throw error
+        }
+    }
+
+    @discardableResult
+    func detach(_ a: Agent, appURL: URL) throws -> Bool {
+        guard a != .dsh else { throw SetupError("请通过 DSH 插件管理器操作") }
+        try change(a, remove: true)
+        if !hasAnyConnection() { return Probe(root: root).removeIfOwned(app: appURL) }
+        return false
+    }
+
+    func hasAnyConnection() -> Bool {
+        Agent.allCases.contains { a in
+            fm.fileExists(atPath: receipt(a).path) || connected(a)
+        }
     }
 }

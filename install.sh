@@ -13,10 +13,21 @@ base="$home/.notch-island"
 link="$base/bin/notch-island-hook"
 target="$app/Contents/Helpers/notch-island-hook"
 fail() { echo "$*" >&2; exit 1; }
-owned() {
-    [ ! -L "$1" ] && [ "$(realpath "$1")" = "$1" ] &&
-    [ "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist")" = local.agent-island ] &&
-    [ -f "$1/Contents/Resources/agent-island.install" ] || fail "Refusing unrelated path: $1"
+is_owned_app() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ "$(realpath "$1")" = "$1" ] &&
+    [ "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null || :)" = local.agent-island ] &&
+    [ -f "$1/Contents/Resources/agent-island.install" ]
+}
+owned() { is_owned_app "$1" || fail "Refusing unrelated path: $1"; }
+probe_link_owned() {
+    [ -L "$link" ] || return 1
+    p=$(readlink "$link") || return 1
+    [ "$p" = "$target" ] && return 0
+    case "$p" in */Contents/Helpers/notch-island-hook) :;; *) return 1;; esac
+    [ -x "$p" ] || return 1
+    app_path=${p%/Contents/Helpers/notch-island-hook}
+    is_owned_app "$app_path" || return 1
+    [ "$(dirname "$app_path")" = /Applications ] || [ "$(dirname "$app_path")" = "$home/Applications" ]
 }
 remove_app() {
     case "$1" in "$package"|"$app") owned "$1";; *) fail 'Unexpected app path';; esac
@@ -74,8 +85,10 @@ build() {
     cp "$bin/notch-island-hook" "$out/Contents/Helpers/"
     cp Info.plist "$out/Contents/"
     cp LICENSE "$out/Contents/Resources/"
+    cp docs/installation.md "$out/Contents/Resources/installation.md"
     cp -R integrations/dsh-agent-island integrations/opencode integrations/pi "$out/Contents/Resources/integrations/"
     touch "$out/Contents/Resources/agent-island.install"
+    chmod -R u+rwX,go+rX "$out"
     codesign --force --sign - "$out/Contents/Helpers/notch-island-hook"
     codesign --force --sign - "$out"
     codesign --verify --deep --strict "$out"
@@ -102,7 +115,7 @@ case "$mode" in
     install)
         for agent in "$@"; do [ "$agent" = --login ] || validate "$agent"; done
         if [ -e "$link" ] || [ -L "$link" ]; then
-            [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ] || fail "Existing hook not owned by Agent Island: $link"
+            probe_link_owned || fail "Existing hook not owned by Agent Island: $link"
         fi
         build
         mkdir -p "$home/Applications" "$base/bin" "$base/run"
@@ -124,7 +137,11 @@ case "$mode" in
             rm -rf -- "${staged:?}/previous.app"
         fi
         rmdir "$staged"
-        if [ ! -L "$link" ]; then ln -s "$target" "$link"; fi
+        if [ -L "$link" ] && [ "$(readlink "$link")" != "$target" ]; then unlink "$link"; fi
+        if [ ! -L "$link" ]; then
+            [ ! -e "$link" ] || fail "Existing hook not owned by Agent Island: $link"
+            ln -s "$target" "$link"
+        fi
         # Pay first-launch validation here, never with a real event.
         NOTCH_ISLAND_SOCKET=/dev/null/island.sock "$link" </dev/null
         pi_upgrade_hint

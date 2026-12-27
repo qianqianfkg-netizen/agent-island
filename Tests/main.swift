@@ -838,6 +838,143 @@ func testRegistryPathBounds() throws {
 }
 try testRegistryPathBounds()
 
+func testProbeAndAttach() throws {
+    requireTempHome()
+    let fm = FileManager.default
+    let root = home + "/probe-root"
+    try fm.createDirectory(atPath: root + "/Applications", withIntermediateDirectories: true)
+    func makeApp(_ path: String, helper: String) throws -> URL {
+        try fm.createDirectory(atPath: path + "/Contents/Helpers", withIntermediateDirectories: true)
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>local.agent-island</string></dict></plist>
+        """
+        try Data(plist.utf8).write(to: URL(fileURLWithPath: path + "/Contents/Info.plist"))
+        let helperPath = path + Probe.helperSuffix
+        try Data(helper.utf8).write(to: URL(fileURLWithPath: helperPath))
+        precondition(chmod(helperPath, 0o755) == 0)
+        return URL(fileURLWithPath: path)
+    }
+    let app = try makeApp(root + "/Applications/Agent Island.app", helper: "#!/bin/sh\n# v1\n")
+    let probe = Probe(root: root)
+    let reg = Registry(root: root, resources: URL(fileURLWithPath: fm.currentDirectoryPath))
+    check(probe.inspect(app: app), .missing)
+    precondition(!fm.fileExists(atPath: probe.link.path))
+
+    // Wrong location (Downloads, AppTranslocation) refuses before touching host config or probe.
+    let downloads = try makeApp(root + "/Downloads/Agent Island.app", helper: "#!/bin/sh\n")
+    do { try reg.attach(.claude, appURL: downloads); fatalError("wrong location accepted") } catch {
+        precondition(error.localizedDescription.contains("应用程序"))
+    }
+    precondition(!fm.fileExists(atPath: reg.config(.claude).path))
+    precondition(!fm.fileExists(atPath: probe.link.path))
+    let translocated = try makeApp(root + "/AppTranslocation/ABC/Agent Island.app", helper: "#!/bin/sh\n")
+    if case .wrongLocation(let message) = probe.inspect(app: translocated) {
+        precondition(message.contains("AppTranslocation") || message.contains("临时"))
+    } else { fatalError("AppTranslocation accepted") }
+
+    // Missing probe is created only on explicit ensure/attach, and remains valid after same-location update.
+    check(try probe.ensure(app: app), true)
+    check(probe.inspect(app: app), .ready)
+    let expectedTarget = (Registry.canonicalPath(app.path) ?? app.path) + Probe.helperSuffix
+    check(try fm.destinationOfSymbolicLink(atPath: probe.link.path), expectedTarget)
+    check(try probe.ensure(app: app), false)
+    try Data("#!/bin/sh\n# v2\n".utf8).write(to: URL(fileURLWithPath: expectedTarget))
+    precondition(chmod(expectedTarget, 0o755) == 0)
+    check(probe.inspect(app: app), .ready)
+    check(try fm.destinationOfSymbolicLink(atPath: probe.link.path), expectedTarget)
+
+    // Attach backs up host config; detach restores it and removes only the owned probe when idle.
+    try fm.createDirectory(atPath: root + "/.claude", withIntermediateDirectories: true)
+    let original = Data("{\"keep\":true}\n".utf8)
+    let claude = reg.config(.claude)
+    try original.write(to: claude)
+    try reg.attach(.claude, appURL: app)
+    precondition(reg.connected(.claude))
+    check(try Data(contentsOf: URL(fileURLWithPath: claude.path + ".bak-agent-island")), original)
+    try reg.detach(.claude, appURL: app)
+    check(try Data(contentsOf: claude), original)
+    precondition(!fm.fileExists(atPath: probe.link.path))
+
+    // Unknown regular file is never overwritten and attach leaves host config absent.
+    try fm.createDirectory(atPath: probe.binDir, withIntermediateDirectories: true)
+    let sentinel = Data("unknown hook file\n".utf8)
+    try sentinel.write(to: URL(fileURLWithPath: probe.link.path))
+    precondition(chmod(probe.link.path, 0o755) == 0)
+    if case .conflict = probe.inspect(app: app) {} else { fatalError("unknown file accepted") }
+    do { try reg.attach(.codex, appURL: app); fatalError("unknown file overwritten") } catch {}
+    check(try Data(contentsOf: URL(fileURLWithPath: probe.link.path)), sentinel)
+    precondition(!fm.fileExists(atPath: reg.config(.codex).path))
+
+    // External symlink is not followed or overwritten.
+    try fm.removeItem(atPath: probe.link.path)
+    let outside = root + "/outside-hook"
+    try Data("outside\n".utf8).write(to: URL(fileURLWithPath: outside))
+    try fm.createSymbolicLink(atPath: probe.link.path, withDestinationPath: outside)
+    if case .conflict = probe.inspect(app: app) {} else { fatalError("external symlink accepted") }
+    do { try reg.attach(.codex, appURL: app); fatalError("external symlink overwritten") } catch {}
+    check(try fm.destinationOfSymbolicLink(atPath: probe.link.path), outside)
+    check(probe.removeIfOwned(app: app), false)
+    precondition(!fm.fileExists(atPath: reg.config(.codex).path))
+
+    // External symlink literals under /tmp and /private/tmp are still unknown, not temporary app helpers.
+    for literal in ["/tmp/agent-island-outside-hook", "/private/tmp/agent-island-outside-hook"] {
+        try fm.removeItem(atPath: probe.link.path)
+        try fm.createSymbolicLink(atPath: probe.link.path, withDestinationPath: literal)
+        if case .conflict = probe.inspect(app: app) {} else { fatalError("external symlink accepted: \(literal)") }
+        do { try reg.attach(.codex, appURL: app); fatalError("external symlink overwritten: \(literal)") } catch {}
+        check(try fm.destinationOfSymbolicLink(atPath: probe.link.path), literal)
+        check(probe.removeIfOwned(app: app), false)
+        precondition(!fm.fileExists(atPath: reg.config(.codex).path))
+    }
+
+    // Symlinks to temporary/translocated or missing app helpers are reported and left intact.
+    for target in [root + "/AppTranslocation/OLD/Agent Island.app" + Probe.helperSuffix,
+                   root + "/Applications/Missing.app" + Probe.helperSuffix,
+                   "/tmp/Agent Island.app" + Probe.helperSuffix,
+                   "/private/tmp/Agent Island.app" + Probe.helperSuffix] {
+        try fm.removeItem(atPath: probe.link.path)
+        try fm.createSymbolicLink(atPath: probe.link.path, withDestinationPath: target)
+        if case .damaged = probe.inspect(app: app) {} else { fatalError("damaged link accepted: \(target)") }
+        do { try reg.attach(.codex, appURL: app); fatalError("damaged link overwritten") } catch {}
+        check(try fm.destinationOfSymbolicLink(atPath: probe.link.path), target)
+        precondition(!fm.fileExists(atPath: reg.config(.codex).path))
+    }
+
+    // A valid managed helper at another stable app path is accepted as compatible.
+    let legacy = try makeApp(root + "/Applications/Agent Island Legacy.app", helper: "#!/bin/sh\n# legacy\n")
+    try fm.removeItem(atPath: probe.link.path)
+    let legacyTarget = (Registry.canonicalPath(legacy.path) ?? legacy.path) + Probe.helperSuffix
+    try fm.createSymbolicLink(atPath: probe.link.path, withDestinationPath: legacyTarget)
+    check(probe.inspect(app: app), .ready)
+    check(probe.removeIfOwned(app: app), false)
+    check(try fm.destinationOfSymbolicLink(atPath: probe.link.path), legacyTarget)
+
+    // Failed host config write rolls back a newly created probe and leaves invalid config untouched.
+    try fm.removeItem(atPath: probe.link.path)
+    try fm.createDirectory(atPath: root + "/.codex", withIntermediateDirectories: true)
+    let bad = Data("broken".utf8)
+    let codex = reg.config(.codex)
+    try bad.write(to: codex)
+    do { try reg.attach(.codex, appURL: app); fatalError("invalid config accepted") } catch {}
+    check(try Data(contentsOf: codex), bad)
+    precondition(!fm.fileExists(atPath: probe.link.path))
+
+    // Symlinked state directory is refused without touching its external target.
+    let linkedRoot = home + "/probe-linked-root"
+    try fm.createDirectory(atPath: linkedRoot, withIntermediateDirectories: true)
+    let linkedApp = try makeApp(linkedRoot + "/Applications/Agent Island.app", helper: "#!/bin/sh\n")
+    let external = home + "/probe-external"
+    try fm.createDirectory(atPath: external, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(atPath: linkedRoot + "/.notch-island", withDestinationPath: external)
+    let linkedProbe = Probe(root: linkedRoot)
+    if case .conflict = linkedProbe.inspect(app: linkedApp) {} else { fatalError("symlinked state dir accepted") }
+    do { try linkedProbe.ensure(app: linkedApp); fatalError("symlinked state dir written") } catch {}
+    precondition(!fm.fileExists(atPath: external + "/bin/notch-island-hook"))
+}
+try testProbeAndAttach()
+
 func testSetup() throws {
     requireTempHome()
     let reg = Registry(root: home, resources: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))

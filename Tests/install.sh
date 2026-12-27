@@ -156,6 +156,31 @@ if [ -n "$alias_home" ]; then
     echo 'Private-var and var temporary HOME connect/disconnect passed'
 fi
 
+# A valid managed probe link from another stable app folder (e.g. /Applications) is
+# accepted by an explicit source install and retargeted; unknown links are refused intact.
+alt="$HOME/Applications/Agent Island Alt.app"
+mkdir -p "$alt/Contents/Helpers" "$alt/Contents/Resources"
+cp "$HOME/Applications/Agent Island.app/Contents/Info.plist" "$alt/Contents/"
+cp "$HOME/Applications/Agent Island.app/Contents/Helpers/notch-island-hook" "$alt/Contents/Helpers/"
+touch "$alt/Contents/Resources/agent-island.install"
+chmod 755 "$alt/Contents/Helpers/notch-island-hook"
+ln -sfn "$alt/Contents/Helpers/notch-island-hook" "$HOME/.notch-island/bin/notch-island-hook"
+./install.sh install > "$HOME/alt-install.out"
+[ "$(readlink "$HOME/.notch-island/bin/notch-island-hook")" = "$HOME/Applications/Agent Island.app/Contents/Helpers/notch-island-hook" ]
+rm -rf "$alt"
+unknown="$HOME/unknown-hook"
+printf 'not ours\n' > "$unknown"
+rm "$HOME/.notch-island/bin/notch-island-hook"
+ln -s "$unknown" "$HOME/.notch-island/bin/notch-island-hook"
+if ./install.sh install > "$HOME/unknown-install.out" 2> "$HOME/unknown-install.err"; then
+    echo 'unknown hook link should be refused' >&2; exit 1
+fi
+grep -q 'Existing hook not owned' "$HOME/unknown-install.err"
+[ "$(readlink "$HOME/.notch-island/bin/notch-island-hook")" = "$unknown" ]
+rm "$HOME/.notch-island/bin/notch-island-hook"
+ln -s "$HOME/Applications/Agent Island.app/Contents/Helpers/notch-island-hook" "$HOME/.notch-island/bin/notch-island-hook"
+echo 'Managed probe link compatibility and unknown-link refusal passed'
+
 ./install.sh uninstall
 cmp "$HOME/.gemini/config/hooks.json" "$HOME/.gemini/config/hooks.json.bak-agent-island"
 cmp "$HOME/.claude/settings.json" "$HOME/claude.orig"

@@ -95,3 +95,12 @@ swift build
 - 同类修复：`install.sh` 恢复提示改为 `${mode}${failed}` 明确变量边界，避免 UTF-8 locale 下 `/bin/sh -u` 把紧邻的中文句号并入变量名；`Tests/install.sh` 增加 `en_US.UTF-8` 与 `zh_CN.UTF-8` 下 `/bin/sh -u` 批量部分失败断言（非零退出、输出可按 UTF-8 解码、成功/跳过/失败汇总、可执行恢复命令、旧配置与备份保留）。
 - 长 Socket 路径：`Tests/measure.py` 的隔离 HOME 优先使用 `/tmp`，不可写时在 `TMPDIR` 下按 `<104` 字节预算动态缩短随机目录名；`check.sh` 的临时目录保持 `island-check` 前缀以兼容既有脚本断言。
 - 命令结果：`SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 通过（包括 TMPDIR 长度 70 的深路径回归）。Swift 断言覆盖 `/private/var` 与 `/var` 拼写、缺失父目录、符号链接根、外部符号链接拒绝与最终文件链接拒绝；`Tests/install.sh` 覆盖 UTF-8 批量失败与暂存安装/手改/无收据 Pi/卸载恢复；性能脚本实测 DEBUG 空闲 CPU 0.015%，发布版 4 秒空闲 CPU 0.070 ms（0.002%），RSS 47.52 MB、phys 16.44 MB。未在真实 `/private/var` 沙盒内运行（当前执行环境不可写该系统目录，已用现有 `/private/var/folders` 路径规范化断言、符号链接别名与深路径 TMPDIR 替代验证）；未实机验证真实桌面 Agent 与菜单交互。
+
+## 普通用户安装体验隔离回归（2026-12-27）
+
+- 打包：`sh ./package.sh` 复用 `./install.sh build`，版本取自 `Info.plist`、架构取自 `uname -m`，产出 `build/Agent-Island-1.0.0-arm64.zip` 与 `.sha256`（文件名随版本/架构变化）。同一环境连续两次运行 SHA-256 相同；临时签名 `codesign --verify --deep --strict` 通过；ZIP 根含 `Agent Island.app` 与 `INSTALL.md`，应用内含主程序、可执行探针、Pi/OpenCode/DSH 集成、`LICENSE` 与 `installation.md`。未做开发者签名或公证。
+- 隔离解压与独立运行：`Tests/package.sh` 在临时 HOME 解压 ZIP，校验签名、执行位、资源、架构与说明章节；用解压出的 App 在独立 HOME 执行 `--connect/--disconnect claude` 与 `pi`，验证不依赖仓库或开发工具；模拟退出后同位置替换 App，探针链接仍可执行且签名有效。
+- 探针与首次接入：Swift 断言（临时 HOME + 模拟应用包）覆盖 Downloads/AppTranslocation 位置拒绝且不写宿主配置或探针、缺失探针仅在显式 `ensure`/`attach` 后创建、同位置更新 helper 后仍 ready、未知常规文件/外部链接/损坏或临时链接不覆盖、失败配置写入回滚新建探针、最后一个接入断开后只清理自有探针、外部 `~/.notch-island` 链接拒绝；`Tests/install.sh` 增加有效托管链接兼容重定向与未知链接拒绝。
+- 源码安装兼容：`Tests/install.sh` 原有暂存安装、升级、Pi 旧版/手改/无收据、批量失败恢复与卸载还原继续通过。
+- 命令：`SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 通过（Swift 断言、Hook/DSH/Pi 脚本、`Tests/install.sh`、`Tests/package.sh`、`Tests/measure.py`）。
+- 未实测：真实 Finder 拖拽/替换、Gatekeeper 隔离属性与“仍要打开”流程、开发者签名/公证、真实菜单点击/弹窗、真实桌面 Agent 接入与 Pi 宿主升级；以上均为隔离临时 HOME、独立 Socket 与模拟应用包/事件。

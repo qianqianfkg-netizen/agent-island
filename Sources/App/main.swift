@@ -119,7 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do { server = try Server { [weak self] in self?.store.apply($0) } }
         catch { NSLog("Agent Island: %@", error.localizedDescription); NSApp.terminate(nil); return }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "capsule", accessibilityDescription: "Agent Island 设置")
+        item.button?.image = NSImage(systemSymbolName: "capsule", accessibilityDescription: "Agent Island 设置与接入")
+        item.button?.toolTip = "Agent Island：点击打开设置与接入 Agent"
         item.menu = NSMenu()
         item.menu?.delegate = self
         if getenv("ISLAND_TEST") == nil || args == ["--measure"] { watchDesktop() }
