@@ -1,9 +1,34 @@
 import Foundation
+import CryptoKit
 import SQLite3
 import Shared
 
 func check<T: Equatable>(_ a: T, _ b: T, line: Int = #line) {
     precondition(a == b, "line \(line): \(a) != \(b)")
+}
+
+func requireTempHome(line: Int = #line) {
+    let raw = ProcessInfo.processInfo.environment["TMPDIR"] ?? "/tmp"
+    let base = URL(fileURLWithPath: raw).standardizedFileURL.path
+    let resolved = URL(fileURLWithPath: home).standardizedFileURL.path
+    precondition(resolved.hasPrefix(base + "/island-check.") || resolved.hasPrefix("/tmp/island-check."), "line \(line): not a temporary HOME")
+}
+
+func launchFakeCodex(root: String) throws -> Process {
+    let fm = FileManager.default
+    let dir = root + "/bin"
+    try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let path = dir + "/codex"
+    if !fm.fileExists(atPath: path) {
+        try fm.copyItem(atPath: "/bin/sleep", toPath: path)
+        chmod(path, 0o755)
+    }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: path)
+    process.arguments = ["60"]
+    process.currentDirectoryURL = URL(fileURLWithPath: root)
+    try process.run()
+    return process
 }
 
     func testStates() {
@@ -49,7 +74,7 @@ testDSHLabels()
 MainActor.assumeIsolated { testLogos() }
 
 func testAntigravityInfo() throws {
-    precondition(home.hasPrefix("/tmp/island-check."))
+    requireTempHome()
     let folder = home + "/.gemini/antigravity"
     let path = folder + "/conversation_summaries.db"
     let store = Store()
@@ -104,7 +129,7 @@ func testAntigravityInfo() throws {
 try testAntigravityInfo()
 
 func testCodexInfo() throws {
-    precondition(home.hasPrefix("/tmp/island-check."))
+    requireTempHome()
     let fm = FileManager.default
     let dir = home + "/.codex"
     try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -351,6 +376,25 @@ func testFocus() {
     check(store.counts, [0,0,0])
 }
 testFocus()
+
+func testCopilotResubmit() {
+    let store = Store()
+    var t: Int64 = 1
+    func emit(_ kind: Event.Kind) {
+        var e = Event(agent: .copilot, id: "cp", event: kind)
+        e.ts = t; t += 1
+        store.apply(e)
+    }
+    emit(.done)
+    check(store.counts, [0, 0, 1])
+    // userPromptSubmitted starts a fresh round after a previous stop.
+    emit(.working)
+    check(store.sessions["copilot:cp"]?.status, .running)
+    emit(.done)
+    check(store.sessions["copilot:cp"]?.status, .done)
+    check(store.counts, [0, 0, 1])
+}
+testCopilotResubmit()
 
 func testDuplicateAntigravityDone() {
     let store = Store()
@@ -716,8 +760,86 @@ func testSocketPressure() {
 }
 testSocketPressure()
 
+func testRegistryPathBounds() throws {
+    requireTempHome()
+    let fm = FileManager.default
+    let resources = URL(fileURLWithPath: fm.currentDirectoryPath)
+    // Existing prefixes must canonicalize /private aliases identically even when the
+    // remaining config directories do not exist yet.
+    for (privatePath, plainPath) in [("/private/var/folders", "/var/folders"), ("/private/tmp", "/tmp")] {
+        precondition(fm.fileExists(atPath: privatePath) && fm.fileExists(atPath: plainPath))
+        let a = Registry.canonicalPath(privatePath + "/agent-island-missing/config")
+        let b = Registry.canonicalPath(plainPath + "/agent-island-missing/config")
+        check(a, b)
+        precondition(a?.hasPrefix("/private/") == true)
+    }
+    func alternatePath(_ path: String) -> String? {
+        if path.hasPrefix("/private/var/") || path.hasPrefix("/private/tmp/") { return String(path.dropFirst("/private".count)) }
+        if path.hasPrefix("/var/") || path.hasPrefix("/tmp/") { return "/private" + path }
+        return nil
+    }
+    // A symlinked root with missing config parents must still connect and disconnect.
+    let realRoot = home + "/registry-alias-real"
+    let linkRoot = home + "/registry-alias-link"
+    try fm.createDirectory(atPath: realRoot, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(atPath: linkRoot, withDestinationPath: realRoot)
+    let linked = Registry(root: linkRoot, resources: resources)
+    try linked.change(.claude, remove: false)
+    check(linked.connected(.claude), true)
+    precondition(fm.fileExists(atPath: realRoot + "/.claude/settings.json"))
+    try linked.change(.claude, remove: true)
+    precondition(!fm.fileExists(atPath: realRoot + "/.claude/settings.json"))
+    // Exercise both /private/var and /var spellings of the same temporary HOME when available.
+    if let aliasHome = alternatePath(home) {
+        for (name, first, second) in [("private-first", home, aliasHome), ("var-first", aliasHome, home)] {
+            let real = home + "/registry-alias-" + name
+            let aliasPath = aliasHome + "/registry-alias-" + name
+            try fm.createDirectory(atPath: real, withIntermediateDirectories: true)
+            let firstRoot = first == home ? real : aliasPath
+            let secondRoot = second == home ? real : aliasPath
+            let a = Registry(root: firstRoot, resources: resources)
+            try a.change(.codex, remove: false)
+            check(a.connected(.codex), true)
+            precondition(fm.fileExists(atPath: real + "/.codex/hooks.json"))
+            let b = Registry(root: secondRoot, resources: resources)
+            check(b.connected(.codex), true)
+            try b.change(.codex, remove: true)
+            precondition(!fm.fileExists(atPath: real + "/.codex/hooks.json"))
+            check(a.connected(.codex), false)
+        }
+    }
+    // External symlinks in the config or receipt parent must still be rejected.
+    let bounded = home + "/registry-bounds"
+    let outside = home + "/registry-outside"
+    try fm.createDirectory(atPath: bounded, withIntermediateDirectories: true)
+    try fm.createDirectory(atPath: outside, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(atPath: bounded + "/.claude", withDestinationPath: outside)
+    let guarded = Registry(root: bounded, resources: resources)
+    do { try guarded.change(.claude, remove: false); fatalError("external config symlink accepted") } catch {
+        precondition(error.localizedDescription.contains("配置目录不在用户目录中"))
+    }
+    precondition(!fm.fileExists(atPath: outside + "/settings.json"))
+    try fm.removeItem(atPath: bounded + "/.claude")
+    try fm.createSymbolicLink(atPath: bounded + "/.notch-island", withDestinationPath: outside)
+    do { try guarded.change(.claude, remove: false); fatalError("external receipt symlink accepted") } catch {
+        precondition(error.localizedDescription.contains("配置目录不在用户目录中"))
+    }
+    precondition(!fm.fileExists(atPath: outside + "/install"))
+    // Final config file symlinks are rejected by lstat.
+    try fm.removeItem(atPath: bounded + "/.notch-island")
+    try fm.createDirectory(atPath: bounded + "/.claude", withIntermediateDirectories: true)
+    let target = outside + "/target.json"
+    try Data("{}\n".utf8).write(to: URL(fileURLWithPath: target))
+    try fm.createSymbolicLink(atPath: bounded + "/.claude/settings.json", withDestinationPath: target)
+    do { try guarded.change(.claude, remove: false); fatalError("config file symlink accepted") } catch {
+        precondition(error.localizedDescription.contains("拒绝覆盖链接"))
+    }
+    check(try Data(contentsOf: URL(fileURLWithPath: target)), Data("{}\n".utf8))
+}
+try testRegistryPathBounds()
+
 func testSetup() throws {
-    precondition(home.hasPrefix("/tmp/island-check."))
+    requireTempHome()
     let reg = Registry(root: home, resources: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
     let fm = FileManager.default
     func write(_ file: URL, _ data: Data) throws {
@@ -795,16 +917,118 @@ func testSetup() throws {
     try write(reg.config(.codex), bad)
     do { try reg.change(.codex, remove: false); fatalError("invalid JSON accepted") } catch {}
     check(try Data(contentsOf: reg.config(.codex)), bad)
+    try fm.removeItem(at: reg.config(.codex))
+    // Existing backup files are never overwritten.
+    let cursorFile = reg.config(.cursor)
+    let cursorBackup = URL(fileURLWithPath: cursorFile.path + ".bak-agent-island")
+    let sentinel = Data("user-backup-sentinel\n".utf8)
+    try sentinel.write(to: cursorBackup)
+    try reg.change(.cursor, remove: false)
+    check(try Data(contentsOf: cursorBackup), sentinel)
+    try reg.change(.cursor, remove: true)
+    check(try Data(contentsOf: cursorBackup), sentinel)
+    // A legacy Pi extension without a receipt is never overwritten; the hint must be
+    // actionable without telling the user to disconnect a non-existent receipt.
+    let piFile = reg.config(.pi), piReceipt = reg.receipt(.pi)
+    let oldPi = Data("// old agent-island extension notch-island-hook\n".utf8)
+    try write(piFile, oldPi)
+    do { try reg.change(.pi, remove: false); fatalError("legacy Pi extension overwritten") } catch {
+        let message = error.localizedDescription
+        precondition(message.contains("备份") && message.contains("手动移走") && message.contains("connect pi"))
+        precondition(!message.contains("disconnect pi"))
+    }
+    check(try Data(contentsOf: piFile), oldPi)
+    // Follow the hint: back up and move the old file, then connect installs the bundled version.
+    let legacyBackup = URL(fileURLWithPath: piFile.path + ".user-bak")
+    try fm.copyItem(atPath: piFile.path, toPath: legacyBackup.path)
+    try fm.removeItem(atPath: piFile.path)
+    try reg.change(.pi, remove: false)
+    check(reg.connected(.pi), true)
+    check(try Data(contentsOf: legacyBackup), oldPi)
+    try reg.change(.pi, remove: true)
+    check(try Data(contentsOf: legacyBackup), oldPi)
+    // Simulate a managed stale receipt whose installed hash matches the old file.
+    try write(piFile, oldPi)
+    let oldHash = Data(SHA256.hash(data: oldPi)).base64EncodedString()
+    try write(piReceipt, Data("{\"installed\":\"\(oldHash)\"}\n".utf8))
+    do { try reg.change(.pi, remove: false); fatalError("stale managed Pi overwritten") } catch {
+        precondition(error.localizedDescription.contains("disconnect pi") && error.localizedDescription.contains("connect pi"))
+    }
+    check(try Data(contentsOf: piFile), oldPi)
+    check(reg.piUpgradePending(), true)
+    // Explicit disconnect removes only the old owned file; reconnect installs the bundled version.
+    try reg.change(.pi, remove: true)
+    precondition(!fm.fileExists(atPath: piFile.path))
+    try reg.change(.pi, remove: false)
+    check(reg.connected(.pi), true)
+    check(reg.piUpgradePending(), false)
+    // A manually edited Pi extension is preserved by both connect and disconnect, and the
+    // error explains how to back up/move it (plus clear the old receipt) before reconnecting.
+    let manualPi = Data("// user edit agent-island notch-island-hook\n".utf8)
+    try write(piFile, manualPi)
+    do { try reg.change(.pi, remove: false); fatalError("manual Pi overwritten") } catch {
+        let message = error.localizedDescription
+        precondition(message.contains("手动修改") && message.contains("备份") && message.contains("手动移走"))
+        precondition(message.contains("disconnect pi") && message.contains("connect pi"))
+        precondition(!message.contains("先断开再重新接入"))
+    }
+    check(try Data(contentsOf: piFile), manualPi)
+    do { try reg.change(.pi, remove: true); fatalError("manual Pi removed") } catch {
+        let message = error.localizedDescription
+        precondition(message.contains("手动修改") && message.contains("备份") && message.contains("手动移走"))
+    }
+    check(try Data(contentsOf: piFile), manualPi)
+    // Follow the hint: back up/move the file, clear the stale receipt, then reconnect.
+    let manualBackup = URL(fileURLWithPath: piFile.path + ".manual-bak")
+    try fm.copyItem(atPath: piFile.path, toPath: manualBackup.path)
+    try fm.removeItem(atPath: piFile.path)
+    try reg.change(.pi, remove: true)
+    precondition(!fm.fileExists(atPath: piReceipt.path))
+    try reg.change(.pi, remove: false)
+    check(reg.connected(.pi), true)
+    check(try Data(contentsOf: manualBackup), manualPi)
+    try reg.change(.pi, remove: true)
+    check(try Data(contentsOf: manualBackup), manualPi)
+    // Recovery eligibility excludes unconnected and ignored hosts, and stale async results
+    // are dropped if the host disconnects or is ignored during the scan.
+    let suite = "island-recovery-\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    try reg.change(.claude, remove: false)
+    check(Recovery.eligibleAgents(registry: reg, prefs: prefs), [.claude])
+    prefs.set(true, forKey: "ignored.claude")
+    check(Recovery.eligibleAgents(registry: reg, prefs: prefs).isEmpty, true)
+    prefs.removeObject(forKey: "ignored.claude")
+    try reg.change(.codex, remove: false)
+    check(Recovery.eligibleAgents(registry: reg, prefs: prefs), [.claude, .codex])
+    try reg.change(.claude, remove: true)
+    check(Recovery.eligibleAgents(registry: reg, prefs: prefs), [.codex])
+    try reg.change(.codex, remove: true)
+    check(Recovery.eligibleAgents(registry: reg, prefs: prefs).isEmpty, true)
+    // A snapshot enabled set captured before a disconnect cannot apply afterward.
+    var stale = Event(agent: .claude, id: "stale", event: .working)
+    stale.host_app = "Terminal"; stale.pid = getpid()
+    let enabledAtScan: Set<Agent> = [.claude]
+    let liveAfterDisconnect = Recovery.eligibleAgents(registry: reg, prefs: prefs)
+    check(Recovery.shouldRecover(stale, enabled: enabledAtScan, hosts: [:]), true)
+    check(Recovery.shouldRecover(stale, enabled: liveAfterDisconnect, hosts: [:]), false)
+    var agy = Event(agent: .antigravity, id: "agy", event: .working)
+    agy.host_app = "com.google.antigravity"; agy.pid = getpid()
+    check(Recovery.shouldRecover(agy, enabled: [.antigravity], hosts: ["com.google.antigravity": getpid()]), true)
+    check(Recovery.shouldRecover(agy, enabled: [.antigravity], hosts: ["com.google.antigravity": getpid() + 1]), false)
+    check(Recovery.shouldRecover(agy, enabled: [], hosts: ["com.google.antigravity": getpid()]), false)
     let formatter = DateFormatter(); formatter.dateFormat = "yyyy/MM/dd"
     let today = formatter.string(from: Date())
     let codexDir = home + "/.codex/sessions/\(today)/"
     try fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
-    let running = Process()
-    running.executableURL = URL(fileURLWithPath: "/bin/sh")
-    running.arguments = ["-c", "cd \(home) && exec /bin/sleep 60"]
-    try running.run()
+    // Same-directory unrelated processes must not anchor a Codex rollout.
+    let decoy = Process()
+    decoy.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    decoy.arguments = ["60"]
+    decoy.currentDirectoryURL = URL(fileURLWithPath: home)
+    try decoy.run()
+    defer { decoy.terminate() }
     usleep(100_000)
-    defer { running.terminate() }
     let activeCodex = UUID().uuidString
     try write(URL(fileURLWithPath: codexDir + "rollout-active-\(activeCodex).jsonl"),
               Data("{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"\(home)\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n".utf8))
@@ -838,10 +1062,16 @@ func testSetup() throws {
         """, nil, nil, nil), SQLITE_OK)
     check(sqlite3_close(summaries), SQLITE_OK)
     let desktop = "com.google.antigravity", ide = "com.google.antigravity-ide"
-    func snapshot(_ hosts: [String: Int32]) -> [Event] {
-        Recovery.snapshot(root: home, timeout: 1800, hosts: hosts).map { $0.0 }
+    let allAgents: Set<Agent> = [.claude, .codex, .antigravity]
+    func snapshot(_ hosts: [String: Int32], agents: Set<Agent> = allAgents) -> [Event] {
+        Recovery.snapshot(root: home, timeout: 1800, hosts: hosts, agents: agents).map { $0.0 }
     }
-    // Recover only a Codex transcript anchored to a live process cwd; ghost logs stay retired.
+    // A same-directory sleep is not Codex; no card is recovered until a trusted codex process exists.
+    check(snapshot([:], agents: [.codex]).count, 0)
+    let running = try launchFakeCodex(root: home)
+    usleep(100_000)
+    defer { running.terminate() }
+    // Recover only a Codex transcript anchored to a live trusted process cwd; ghost logs stay retired.
     let recoveredAgents = Set(snapshot([:]).map(\.agent))
     check(recoveredAgents.contains(.codex), true)
     let codexCard = snapshot([:]).first { $0.agent == .codex }
@@ -849,6 +1079,11 @@ func testSetup() throws {
     check(codexCard!.session_id, activeCodex)
     check(codexCard!.pid, running.processIdentifier)
     check(codexCard!.workspace, home)
+    // History is not read for disabled hosts.
+    check(snapshot([desktop: getpid()], agents: []).count, 0)
+    check(snapshot([desktop: getpid()], agents: [.claude]).map(\.agent), [.claude])
+    check(snapshot([desktop: getpid()], agents: [.codex]).map(\.agent), [.codex])
+    check(snapshot([desktop: getpid()], agents: [.antigravity]).count, 1)
     check(snapshot([desktop: Int32.max]).count, 2)
     for (host, id) in [(desktop, "z"), (ide, "ide")] {
         let events = snapshot([host: getpid()])
@@ -862,7 +1097,7 @@ func testSetup() throws {
         let root = home + "/" + name
         let path = root + "/.gemini/antigravity/brain/agy" + transcript
         try write(URL(fileURLWithPath: path), Data((lines.joined(separator: "\n") + "\n").utf8))
-        return Recovery.snapshot(root: root, timeout: 1800, hosts: [desktop: getpid()]).map { $0.0 }
+        return Recovery.snapshot(root: root, timeout: 1800, hosts: [desktop: getpid()], agents: [.antigravity]).map { $0.0 }
             .filter { $0.agent == .antigravity && $0.session_id == "agy" }
     }
     // A completed Antigravity turn (DONE with no tool calls) is not an active round.
@@ -890,7 +1125,7 @@ func testSetup() throws {
 try testSetup()
 
 func testCodexRecovery() throws {
-    precondition(home.hasPrefix("/tmp/island-check."))
+    requireTempHome()
     let fm = FileManager.default
     let root = home + "/codex-recovery"
     let formatter = DateFormatter()
@@ -902,12 +1137,12 @@ func testCodexRecovery() throws {
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: URL(fileURLWithPath: path))
         return path
     }
-    let running = Process()
-    running.executableURL = URL(fileURLWithPath: "/bin/sh")
-    running.arguments = ["-c", "cd \(root) && exec /bin/sleep 60"]
-    try running.run()
-    usleep(100_000)
-    defer { running.terminate() }
+    let decoy = Process()
+    decoy.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    decoy.arguments = ["60"]
+    decoy.currentDirectoryURL = URL(fileURLWithPath: root)
+    try decoy.run()
+    defer { decoy.terminate() }
     // Real Codex rollouts keep session metadata and task_started near the start, then append
     // far more than 64 KiB of activity. Recovery must find the active turn without reading
     // unbounded history, and anchor it through the session_meta cwd (task_started has no cwd).
@@ -933,7 +1168,15 @@ func testCodexRecovery() throws {
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}",
         "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"output\":\"\(big)\"}}"
     ])
-    let events = Recovery.snapshot(root: root, timeout: 1800, hosts: [:]).map { $0.0 }
+    usleep(100_000)
+    // Only the unrelated sleep shares the cwd: no Codex recovery.
+    check(Recovery.snapshot(root: root, timeout: 1800, hosts: [:], agents: [.codex]).isEmpty, true)
+    // A real codex executable restores the active rollout; disabled hosts are not read.
+    let running = try launchFakeCodex(root: root)
+    usleep(100_000)
+    defer { running.terminate() }
+    check(Recovery.snapshot(root: root, timeout: 1800, hosts: [:], agents: [.claude]).isEmpty, true)
+    let events = Recovery.snapshot(root: root, timeout: 1800, hosts: [:], agents: [.codex]).map { $0.0 }
     let recovered = events.filter { $0.agent == .codex }
     check(recovered.count, 1)
     check(recovered[0].session_id, active)

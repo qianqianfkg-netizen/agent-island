@@ -5,6 +5,18 @@ import Shared
 // Bounded snapshots only. A recent log alone does not prove activity.
 enum Recovery {
     typealias JSON = [String: Any]
+    static let supported: Set<Agent> = [.claude, .codex, .antigravity]
+    // Recovery only reads history for connected, non-ignored hosts.
+    static func eligibleAgents(registry: Registry, prefs: UserDefaults) -> Set<Agent> {
+        Set(supported.filter { registry.connected($0) && !prefs.bool(forKey: "ignored." + $0.rawValue) })
+    }
+    // Re-checked on the main queue before applying an async snapshot so a host that was
+    // disconnected or ignored during the scan cannot receive stale backfill.
+    static func shouldRecover(_ e: Event, enabled: Set<Agent>, hosts: [String: Int32]) -> Bool {
+        guard enabled.contains(e.agent) else { return false }
+        if e.agent == .antigravity { return hosts[e.host_app ?? ""] == e.pid }
+        return true
+    }
     // Antigravity records subagents in conversation_summaries.db with a parent id and
     // nesting_depth > 0. Recovery must not resurrect them as separate island cards.
     private static func isSubagent(root: String, folder: String, id: String) -> Bool {
@@ -28,7 +40,7 @@ enum Recovery {
               sqlite3_bind_text(statement, 1, id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK else { return false }
         return sqlite3_step(statement) == SQLITE_ROW
     }
-    static func snapshot(root: String, timeout: TimeInterval, hosts: [String: Int32]) -> [(Event, Date)] {
+    static func snapshot(root: String, timeout: TimeInterval, hosts: [String: Int32], agents: Set<Agent>) -> [(Event, Date)] {
         let fm = FileManager.default
         var result: [(Event, Date)] = []
         func names(_ path: String) -> [String] {
@@ -47,6 +59,7 @@ enum Recovery {
             return entries.sorted { $0.1 > $1.1 }.prefix(128)
         }
         func json(_ data: Data) -> JSON? { (try? JSONSerialization.jsonObject(with: data)) as? JSON }
+        if agents.contains(.claude) {
         let claude = root + "/.claude/sessions/"
         for (name, date) in newest(claude, type: .typeRegular, suffix: ".json") {
             guard let file = FileHandle(forReadingAtPath: claude + name) else { continue }
@@ -58,6 +71,7 @@ enum Recovery {
             var e = Event(agent: .claude, id: id, event: .working)
             e.workspace = obj["cwd"] as? String; e.pid = pid; e.host_app = terminalInfo(from: pid).host; e.ts = nil
             result.append((e, date))
+        }
         }
         func log(_ path: String, agent: Agent, id: String, host: String? = nil, pid: Int32? = nil,
                  anchor: ((JSON) -> (host: String, pid: Int32)?)? = nil) {
@@ -88,6 +102,7 @@ enum Recovery {
                 if kind == "message" && body["role"] as? String == "assistant" { return }
             }
         }
+        if agents.contains(.antigravity) {
         for host in Agent.antigravity.bundleIDs {
             guard let pid = hosts[host], pid > 1, kill(pid, 0) == 0 else { continue }
             let folder = host == "com.google.antigravity-ide" ? "antigravity-ide" : "antigravity"
@@ -96,6 +111,7 @@ enum Recovery {
                 guard !isSubagent(root: root, folder: folder, id: id) else { continue }
                 log(brain + id + "/.system_generated/logs/transcript.jsonl", agent: .antigravity, id: id, host: host, pid: pid)
             }
+        }
         }
         // Codex rollouts put session_meta (cwd) and task_started near the start, then append
         // far more than the 64 KiB tail during a long turn. Read a bounded head + tail so an
@@ -118,6 +134,7 @@ enum Recovery {
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy/MM/dd"
+        if agents.contains(.codex) {
         for day in [Date(), Date().addingTimeInterval(-86400)] {
             let dir = root + "/.codex/sessions/" + formatter.string(from: day) + "/"
             for name in names(dir).sorted(by: >).prefix(64) where name.hasSuffix(".jsonl") {
@@ -143,11 +160,12 @@ enum Recovery {
                     if codexTerminals.contains(kind) { active = false }
                     else if codexActive.contains(kind) { active = true }
                 }
-                guard active, let cwd, let pid = runningPID(in: cwd), pid > 1 else { continue }
+                guard active, let cwd, let pid = runningPID(in: cwd, executableNames: ["codex"]), pid > 1 else { continue }
                 var e = Event(agent: .codex, id: id, event: .working)
                 e.ts = nil; e.workspace = cwd; e.host_app = terminalInfo(from: pid).host; e.pid = pid
                 result.append((e, date))
             }
+        }
         }
         return result
     }

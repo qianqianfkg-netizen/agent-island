@@ -46,14 +46,21 @@ extension AppDelegate {
         snapshot?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let timeout = store.timeout, hosts = activeHosts()
+            let timeout = store.timeout
+            // Read history only for connected, non-ignored hosts. An empty set avoids
+            // touching any host history at all.
+            let enabled = Recovery.eligibleAgents(registry: registry, prefs: prefs)
+            guard !enabled.isEmpty else { return }
+            let hosts = enabled.contains(.antigravity) ? activeHosts() : [:]
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let events = Recovery.snapshot(root: home, timeout: timeout, hosts: hosts)
+                let events = Recovery.snapshot(root: home, timeout: timeout, hosts: hosts, agents: enabled)
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    let live = activeHosts()
-                    for (e, date) in events {
-                        if e.agent == .antigravity, live[e.host_app ?? ""] != e.pid { continue }
+                    // Re-check after the async scan: a host disconnected or ignored in the
+                    // meantime must not receive a stale backfill.
+                    let live = Recovery.eligibleAgents(registry: registry, prefs: prefs)
+                    let liveHosts = live.contains(.antigravity) ? activeHosts() : [:]
+                    for (e, date) in events where Recovery.shouldRecover(e, enabled: live, hosts: liveHosts) {
                         store.recover(e, since: date)
                     }
                 }

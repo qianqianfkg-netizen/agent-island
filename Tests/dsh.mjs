@@ -6,7 +6,7 @@ import { apply } from '../integrations/dsh-agent-island/index.js'
 
 const handlers = new Map(), records = []
 const path = process.env.NOTCH_ISLAND_SOCKET
-assert(path?.startsWith('/tmp/'))
+assert(path?.includes('/island-check.') && path.endsWith('.sock'))
 process.env.DSH_PROFILE = 'desktop'
 delete process.env.__CFBundleIdentifier
 process.env.TERM_PROGRAM = 'Apple_Terminal'
@@ -89,6 +89,7 @@ assert(!JSON.stringify(records).includes('SECRET'))
 const idle = {header:{id:'idle',cwd:'/tmp/idle'}}
 handlers.get('session/created')(idle)
 handlers.get('session/event')(idle, {type:'session/title', data:{title:'SECRET fallback', source:{kind:'fallback'}}})
+handlers.get('session/disposed')(idle)
 await flush()
 assert.equal(records.some(e => e.session_id === 'dsh:idle'), false)
 const other = {header:{id:'xyz', cwd:'/tmp/foo'}}

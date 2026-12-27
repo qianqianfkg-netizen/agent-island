@@ -37,18 +37,41 @@ if args == ["--stop"] {
 }
 if args.first == "--connect" || args.first == "--disconnect" {
     guard args.count == 2, let agent = Agent(rawValue: args[1]) else { exit(64) }
+    let connecting = args[0] == "--connect"
     do {
         if agent == .dsh {
             let path = try setup.prepareDSH()
-            print("DSH 配置已备份。请在桌面插件管理器中" + (args[0] == "--connect" ? "添加本地插件：\(path.path)" : "移除 dsh-agent-island"))
+            print("DSH 配置已备份。请在桌面插件管理器中" + (connecting ? "添加本地插件：\(path.path)" : "移除 dsh-agent-island"))
+        } else if connecting && setup.connected(agent) {
+            print("\(agent.rawValue)：已接入最新版，跳过。")
+        } else if !connecting && !FileManager.default.fileExists(atPath: setup.receipt(agent).path) {
+            if agent == .pi && setup.piUpgradePending() {
+                print("pi：未接入（无安装收据），跳过。检测到现有 Pi 扩展文件，未改动；恢复方法：先自行备份该文件到新的备份路径（不要覆盖已有备份），再手动移走或删除 \(setup.config(.pi).path)，然后执行 ./install.sh connect pi 安装新版。")
+            } else {
+                print("\(agent.rawValue)：未接入，跳过。")
+            }
         } else {
-            try setup.change(agent, remove: args[0] == "--disconnect")
-            if agent == .codex && args[0] == "--connect" {
-                print("Codex 已写入 ~/.codex/hooks.json。请在 Codex CLI 执行 /hooks，或在 ChatGPT/Codex 桌面端打开 设置 > Hooks，允许 agent-island 的 Hook，Codex 才会运行未信任的 Hook。")
+            try setup.change(agent, remove: !connecting)
+            if connecting {
+                print("\(agent.rawValue)：接入成功。恢复方式：./install.sh disconnect \(agent.rawValue)（原配置备份保留）。")
+                if agent == .codex {
+                    print("Codex 已写入 ~/.codex/hooks.json。请在 Codex CLI 执行 /hooks，或在 ChatGPT/Codex 桌面端打开 设置 > Hooks，允许 agent-island 的 Hook，Codex 才会运行未信任的 Hook。")
+                }
+            } else {
+                print("\(agent.rawValue)：已断开，原配置已恢复或保留当前内容；备份保留。")
             }
         }
         exit(0)
-    } catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
+    } catch {
+        let verb = connecting ? "接入" : "断开"
+        fputs("\(agent.rawValue)：\(verb)失败：\(error.localizedDescription)\n", stderr)
+        if connecting {
+            fputs("恢复：失败项未写入或覆盖配置，已有备份保留；修正后可重试 ./install.sh connect \(agent.rawValue)。Pi 扩展请按上方提示处理：托管旧版可先 disconnect pi 再 connect pi；手改或无收据旧文件请先备份并手动移走后再 connect pi。\n", stderr)
+        } else {
+            fputs("恢复：当前配置未被覆盖，备份保留；修正后可重试 ./install.sh disconnect \(agent.rawValue)。Pi 扩展被手改时请按上方提示先备份并手动移走文件。\n", stderr)
+        }
+        exit(1)
+    }
 }
 
 final class IslandPanel: NSPanel {

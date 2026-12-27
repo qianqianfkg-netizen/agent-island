@@ -1,7 +1,7 @@
 """Optional macOS smoke test; run with a debug executable in an unlocked desktop session."""
 import json, os, signal, socket, subprocess, sys, tempfile, time
 
-with tempfile.TemporaryDirectory(dir='/tmp') as home:
+with tempfile.TemporaryDirectory() as home:
     path = home + '/island.sock'
     app = subprocess.Popen([sys.argv[1]], env=dict(os.environ, HOME=home, NOTCH_ISLAND_SOCKET=path, ISLAND_TEST='1'), stdout=subprocess.PIPE, text=True)
     try:

@@ -1,26 +1,36 @@
-# PROGRESS.md — Agent Island
-更新: 2026-12-23 | 代码基线: d93b59e | 工作树: clean | 活跃任务: 无
+# PROGRESS.md — Agent Island 当前状态快照
+
+> 动态台账，非追加日志。长期规则见 [AGENTS.md](AGENTS.md)，全局规范见 [../../RULES.md](../../RULES.md)。
+> 更新: 2026-12-27 | 代码基线: b9223f3 | 工作树: clean | 活跃任务: 无
+
 ## 一、当前基线
-macOS 14+，SwiftPM，无第三方依赖。原版 6217ed2 的同步审批和轮询已移除。本次未更新本机应用和 Pi 扩展。
-九种 Agent 内嵌矢量标识。agy 和 Codex 按会话 ID 只读查标题。Codex 只取 `threads.name`，缺失时显示工具或状态。
-新增 Pi 接入：`~/.pi/agent/extensions/agent-island.js` 被动订阅生命周期与工具事件，启动空会话不上报，扩展阻塞对话框记为待处理，子智能体折叠到父会话。
-DSH 读取手动或生成的会话标题，跳过首条消息截断；按会话与请求编号追踪审批。全部 harness 同一轮重复终态不再刷新卡片；原生 hook 与 DSH 子智能体 Session 均归并到根父卡片。Recovery 已识别 Antigravity `PLANNER_RESPONSE` 终态。
+- macOS 14+ 原生菜单栏状态岛，SwiftPM 零依赖、Unix Socket 事件驱动，无轮询/联网/遥测；二进制名 `NotchIsland`、状态目录 `~/.notch-island/` 不变。
+- 支持 9 种 Agent；Pi 全局扩展被动订阅生命周期/工具事件，空会话不上报，子智能体折叠到父会话，RPC 后台完成默认静音并按设置单次归档。
+- 六类原生探针不透传提示词/正文/`title/_title/summary`，仅保留 Antigravity/Pi 显式会话名、固定状态白名单与安全摘要。
+- 已移除原版同步审批、超时猜审批与轮询；Codex `PermissionRequest` 不判待审批，仅 `request_user_input` 阻塞问卷提醒。
+- 应用与 Pi 扩展升级均由 `./install.sh` 显式执行，本机升级待验收。
+
 ## 二、生效中决策与已知坑点
-Codex 的 `PermissionRequest` 无法区分自动审核和人工弹窗，按用户选择保持运行中，真实审批弹窗也可能不提醒。收到阻塞式 `request_user_input` 时仍提醒。
-Antigravity 无审批 Hook；已移除 tool_start 超时猜测“疑似等待审批”，仅真实 .pending/ask_question 触发待处理。
-CLT 无 XCTest 和 SwiftUI State 宏，测试使用 Swift 断言。禁止探针等待回执和自动修改配置。
-macOS 14 起忽略强制激活标志，回跳需验证前台并可回退到 NSWorkspace。Antigravity 按目录时间筛选，深层日志单独更新时可能漏记。
-Codex 存量补录有界读取 rollout 头尾并按 `session_meta`/`turn_context` cwd 匹配存活进程。Codex 接入需在 Codex CLI 执行 `/hooks`，或在 ChatGPT/Codex 桌面端打开 设置 > Hooks 允许探针（connect 与菜单提示，不自动写 `config.toml`）；桌面端新增信任后需重启生效。`Interrupt` 映射为结束，嵌套在 ChatGPT.app 的 Codex CLI 继续向上识别宿主。Codex 0.179 隔离实测接受全部 8 个事件（含 `Interrupt`），真实 Hook 字段与探针映射一致；ChatGPT 桌面端中的 ChatGPT 对话通道（`chatgpt` 源）不触发本地 `hooks.json`，仅本地 Codex 引擎会话触发。agy 的应用前台别名是 `Antigravity`/`antigravity`，focus 归档可命中。
-Copilot PascalCase 是官方别名；当前注册原生 camelCase 事件名并补齐权限与错误事件。
+- 被动观测：探针不等待回执、不自动改写宿主配置；Antigravity 无审批 Hook，禁止按超时猜测。
+- Codex 接入需在 CLI `/hooks` 或桌面端 设置 > Hooks 允许，不写 `config.toml`，信任后重启；Copilot 用小写事件名，`userPromptSubmitted` 开新一轮。
+- 旧版/手改 Pi 扩展不自动覆盖，按第三节显式升级/恢复；失败项不改写配置、已有备份不覆盖。
+- 路径/脚本边界：`Registry.read` 用 `realpath` 规范化最长存在前缀，统一 `/private/var`、`/var` 别名并拒绝外部链接；`install.sh` 变量紧邻中文用 `${var}`；`Tests/measure.py` 深 `TMPDIR` 按 `<104` 字节缩短隔离 HOME。
+- 未解限制：Codex 人工审批不提醒；Antigravity 按目录时间可能漏深层日志；macOS 14 强制激活无效需前台校验/NSWorkspace 回退；CLT 无 XCTest，用 Swift 断言+Python/Node。
+
 ## 三、下一步入口
-更新应用和 Pi 扩展后，实测 MCP 派发任务静音归档及手动 Pi 未读保留。
-若使用 DSH 桌面端，在插件管理器重载新版 `dsh-agent-island`；真实 agy 会话复核无误报审批、子智能体不提前关闭父卡片且重启不误补录。DSH 双会话运行/待审批仍待外部实机确认。
+1. A 在真实仓保存本地提交；升级用 `SWIFTPM_FLAGS=--disable-sandbox ./install.sh install`（不带 `--login`/其他 Agent，不改登录项、不碰其他接入）。
+2. 托管旧 Pi：`./install.sh disconnect pi && ./install.sh connect pi`；手改或无收据先备份到新路径并移走（有旧收据先 `disconnect pi` 清理）再 `connect pi`；不覆盖已有备份。失败项不改写配置；回滚用旧版重装，不用 `uninstall`，仅操作应用与 Pi。
+3. 验证：`codesign --verify --deep --strict`、`cmp` 包内 Pi 扩展；实机确认 MCP 静音归档、手动 Pi 未读、DSH 重载、agy 无误报审批且子智能体不提前关父卡片。
+
 ## 四、近期里程碑
-- d93b59e 识别 Pi RPC 后台会话，正常完成默认静音并在 5 秒后归档，菜单可调。新一轮活动取消旧计时，错误和待处理不走短倒计时。
-- 1adce8e、0c26c80 修复 Codex 审批误报，新增对话标题，重新展开或收到新事件时刷新改名和清空结果。
-- b168872 修正 Codex 信任入口提示：同时说明 Codex CLI `/hooks` 与 ChatGPT/Codex 桌面端 设置 > Hooks，补充隔离验证。
-- 12759f8 修复 Codex 接入：补录有界头尾扫描与 `session_meta` cwd 锚定、注册 `Interrupt` 中断结束、纠正嵌套应用 CLI 宿主归属并提示 `/hooks` 信任。
-- 新增 Pi Agent 支持：全局扩展 + 原生探针事件映射、接入/断开与图标。
+| 日期 | 提交 | 内容 |
+| 2026-12-27 | b9223f3 | 同步后台 Pi 使用说明与隔离验收结果。 |
+| 2026-12-27 | d93b59e | 识别 Pi RPC 后台会话，正常完成默认静音并单次归档。 |
+| 2026-12-23 | 1adce8e | 修复 Codex 审批误报，新增并刷新对话标题。 |
+| 2026-12-20 | 12759f8 | 修复 Codex 补录、中断结束与嵌套宿主归属，提示 `/hooks` 信任。 |
+
 ## 五、最近实测基线
-2026-12-23：原版 `SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 和提交检查通过，覆盖 Pi 扩展、探针、会话模式切换、子会话折叠和归档计时。未实测界面、提示音及真实 MCP 全流程。
-2026-12-21：`SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 与提交检查通过。已用 `SWIFTPM_FLAGS=--disable-sandbox ./install.sh` 重装，签名、程序与探针一致性及进程监听检查通过，未实测真实审批弹窗和卡片显示。
+| 检查项 | 日期 | 范围 | 命令 | 结果 |
+| 全量隔离检查 | 2026-12-27 | 全量 | `SWIFTPM_FLAGS=--disable-sandbox ./check.sh` | 通过：Swift 断言、Hook/DSH/Pi 脚本、临时 HOME `Tests/install.sh`（暂存安装/升级、托管旧 Pi 升级、手改/无收据恢复、批量失败、备份保留、卸载还原）、`Tests/measure.py`；DEBUG 0.018%，发布版 0.080 ms/4s（0.002%），RSS 47.42/phys 16.38 MB |
+| 深路径回归 | 2026-12-27 | 局部 | 同上（TMPDIR 长度 70） | 通过；覆盖 UTF-8 批量失败、`/private/var`/`/var` 路径规范化 |
+| 未实机 | 2026-12-27 | - | - | 未验证真实桌面 Agent、真实 Pi 宿主升级、菜单交互/提示音、真实审批与跨屏回跳 |

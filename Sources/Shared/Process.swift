@@ -25,10 +25,12 @@ func executablePath(_ pid: pid_t) -> String? {
     return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : nil
 }
 
-// Find a live process whose cwd matches a rollout's recorded workdir. Used by recovery so a
-// stale Codex transcript cannot resurrect a card after its CLI exited. Bounded and best-effort:
-// macOS only exposes another process's cwd when the user has sufficient privileges.
-package func runningPID(in workdir: String) -> Int32? {
+// Find a live host process whose cwd matches a rollout's recorded workdir. Used by recovery so
+// a stale transcript cannot resurrect a card after its CLI exited. A cwd match alone is not
+// enough: unrelated processes (sleep, shells, editors) often share the directory, so callers
+// must also name the trusted executable(s). Bounded and best-effort: macOS only exposes another
+// process's cwd when the user has sufficient privileges.
+package func runningPID(in workdir: String, executableNames: Set<String>) -> Int32? {
     let wanted = (workdir as NSString).resolvingSymlinksInPath
     let count = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
     guard count > 0 else { return nil }
@@ -38,7 +40,8 @@ package func runningPID(in workdir: String) -> Int32? {
     }
     guard filled > 0 else { return nil }
     for pid in pids.prefix(Int(filled) / MemoryLayout<pid_t>.size) where pid > 1 {
-        guard processInfo(pid) != nil else { continue }
+        guard processInfo(pid) != nil, let path = executablePath(pid),
+              executableNames.contains((path as NSString).lastPathComponent) else { continue }
         var info = proc_vnodepathinfo()
         let size = withUnsafeMutablePointer(to: &info) { pointer in
             proc_pidinfo(pid, Int32(PROC_PIDVNODEPATHINFO), 0, pointer, Int32(MemoryLayout<proc_vnodepathinfo>.size))

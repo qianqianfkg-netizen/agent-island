@@ -1,7 +1,7 @@
 import json, os, socket, subprocess, sys, time
 
 path = os.environ['NOTCH_ISLAND_SOCKET']
-assert path.startswith('/tmp/')
+assert '/island-check.' in path and path.endswith('.sock')
 def run(data, *args):
     start = time.perf_counter_ns()
     result = subprocess.run([sys.argv[1], *args], input=json.dumps(data).encode(), capture_output=True, timeout=3, check=True)
@@ -108,6 +108,24 @@ with socket.socket(socket.AF_UNIX) as server:
     receive(dict(data,toolArgs=json.dumps({'CommandLine':'npm test'})),'tool_start','--agent','copilot','--event','preToolUse')
     receive(dict(data,toolArgs={'CommandLine':'npm test'}),'tool_start','--agent','copilot','--event','preToolUse')
     receive(dict(data,cwd='/tmp',tool_result={'error':{'message':'SECRET'},'result_type':'failure'}),'tool_end','--agent','copilot','--event','postToolUse',summary='工具执行失败')
+    # Copilot's native camelCase userPromptSubmitted starts a new round after a stop.
+    cp = dict(session_id='cp-1', hook_event_name='userPromptSubmitted', prompt='SECRET prompt')
+    receive(dict(cp, hook_event_name='agentStop'), 'done', '--agent', 'copilot', '--event', 'agentStop')
+    receive(cp, 'working', '--agent', 'copilot', '--event', 'userPromptSubmitted', title=None, summary=None)
+    receive(dict(cp, hook_event_name='agentStop'), 'done', '--agent', 'copilot', '--event', 'agentStop')
+    # Free-text title/_title/summary fields must not cross the native probes for any of the six hosts.
+    for agent in ['antigravity', 'claude', 'codex', 'cursor', 'gemini', 'copilot']:
+        receive(dict(data, title='SECRET title', _title='SECRET _title', summary='SECRET summary',
+                     toolCall=dict(name='run_command', id='x', args={})),
+                'tool_start', '--agent', agent, '--event', 'PreToolUse',
+                title=None, summary=None, tool='run_command', call_id='x')
+        receive(dict(data, title='SECRET title', _title='SECRET _title', summary='SECRET summary',
+                     toolCall=dict(name='read', id='p', args={'Path': '/tmp/a/note.txt'})),
+                'tool_start', '--agent', agent, '--event', 'PreToolUse',
+                title=None, summary='note.txt', tool='read', call_id='p')
+    # Explicit Pi session name and fixed status copy remain, while arbitrary summary text is dropped.
+    receive(dict(session_id='p1', cwd='/tmp/pi', title='任务甲', summary='SECRET summary'),
+            'pending', '--agent', 'pi', '--event', 'pending', title='任务甲', summary=None)
     ide = 'com.google.antigravity-ide'
     receive(dict(data,host_app=ide),'tool_start',host_app=ide)
     for key in ['__CFBundleIdentifier','TERM_PROGRAM']: os.environ.pop(key,None)

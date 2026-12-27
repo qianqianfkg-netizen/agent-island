@@ -99,6 +99,9 @@ export function apply(ctx) {
       // close the parent card. Its work and errors still roll up to the parent.
       if (raw !== session && (event === 'done' || event === 'session_end')) return
       const state = stateFor(session)
+      // A created-but-never-active session is not a task: disposing it must not
+      // emit a stray session_end record.
+      if (event === 'session_end' && !state.announced) { sessions.delete(id); return }
       const terminal = event === 'done' || event === 'error' || event === 'session_end'
       // Settling work can emit activity after a terminal event. Without new
       // turn/start it adds no task: do not refresh or resurrect the card.

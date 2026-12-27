@@ -85,7 +85,7 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     switch nameLower {
     case "sessionstart": kind = .session_start
     case "sessionend": kind = .session_end
-    case "userpromptsubmit", "usersubmittedprompt", "beforesubmitprompt", "beforeagent", "preinvocation", "postinvocation": kind = .working
+    case "userpromptsubmit", "userpromptsubmitted", "usersubmittedprompt", "beforesubmitprompt", "beforeagent", "preinvocation", "postinvocation": kind = .working
     case "pretooluse", "beforetool": kind = tool == "AskUserQuestion" || codexUserWait ? .pending : .tool_start
     case "posttooluse", "aftertool", "posttoolusefailure": kind = .tool_end
     case "permissionrequest": kind = agent == .codex ? .working : .pending
@@ -117,15 +117,33 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
     // Absent/false clears the mode for that session id; folded children leave it nil
     // so they can never change the parent card's mode.
     if agent == .pi, parentID == nil { e.background = raw["background"] as? Bool == true }
-    e.title = parentID != nil ? nil : short(text(agent == .antigravity ? raw["conversationTitle"] : nil, raw["title"], raw["_title"]))
+    // Free-text payload fields (title/_title/summary) may contain prompts, tool results or
+    // command arguments. Only accept an explicit session name from a trusted host field
+    // (Antigravity conversationTitle, Pi's getSessionName) or a fixed status whitelist.
+    let explicitTitle: String?
+    switch agent {
+    case .antigravity: explicitTitle = text(raw["conversationTitle"])
+    case .pi: explicitTitle = text(raw["title"])
+    default: explicitTitle = nil
+    }
+    e.title = parentID != nil ? nil : short(explicitTitle)
     let path = text(args?["Path"], args?["file_path"], args?["path"])
     let command = text(args?["CommandLine"], args?["command"], args?["cmd"])?.split(whereSeparator: \.isWhitespace).first.map(String.init)
     // Only known executable names: even the first token may be a secret assignment.
     let safe = ["git", "make", "swift", "xcodebuild", "npm", "pnpm", "cargo", "go", "pytest", "node", "python3"]
     let executable = command.flatMap { safe.contains($0) ? $0 : nil }
+    let fixedStatuses: Set<String> = [
+        "等待确认", "等待用户输入", "等待回答问题", "等待审批", "思考中",
+        "工具执行失败", "执行出错，请在原应用查看", "执行出错，请在 Harness 查看"
+    ]
+    let fixedSummary = text(raw["summary"]).flatMap { fixedStatuses.contains($0) ? $0 : nil }
+    let toolName = text(args?["ToolName"]).flatMap { value -> String? in
+        let allowed = value.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "_.:-/".unicodeScalars.contains($0) }
+        return allowed && value.utf8.count <= 80 ? value : nil
+    }
     if kind == .error { e.summary = "执行出错，请在原应用查看" }
     else if kind == .tool_end && (hasError || isToolError || nameLower == "posttoolusefailure") { e.summary = "工具执行失败" }
-    else { e.summary = short(text(raw["summary"], path.map { ($0 as NSString).lastPathComponent }, executable, args?["ToolName"])) }
+    else { e.summary = short(text(fixedSummary, path.map { ($0 as NSString).lastPathComponent }, executable, toolName)) }
     let origin = option("--parent").flatMap(Int32.init) ?? getppid()
     let parent = terminalInfo(from: origin)
     e.pid = (raw["pid"] as? Int32) ?? parent.pid ?? origin

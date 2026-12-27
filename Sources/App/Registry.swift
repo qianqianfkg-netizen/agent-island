@@ -83,6 +83,23 @@ struct Registry {
         }
     }
     private func pluginBytes(_ a: Agent = .opencode) throws -> Data { try Data(contentsOf: extensions.appendingPathComponent(a == .pi ? "pi/agent-island.js" : "opencode/notch-island.js")) }
+    // An existing Pi extension that differs from the bundled one is left untouched.
+    // Callers must show an explicit upgrade path instead of silently overwriting it.
+    func piUpgradePending() -> Bool {
+        guard let existing = try? read(config(.pi)), let current = try? pluginBytes(.pi) else { return false }
+        return existing != current
+    }
+    private func piUpgradeError() -> SetupError {
+        SetupError("检测到旧版 Pi 扩展（已由 Agent Island 安装），未自动覆盖。升级方法：先执行 ./install.sh disconnect pi 移除旧版，再执行 ./install.sh connect pi 安装新版；原配置与备份保留。")
+    }
+    private func piManualError() -> SetupError {
+        let path = config(.pi).path
+        return SetupError("检测到 Pi 扩展已被手动修改，未自动覆盖或删除。恢复方法：先自行备份当前文件到新的备份路径（不要覆盖已有备份），再手动移走或删除 \(path)；如存在旧安装收据，先执行 ./install.sh disconnect pi 清理，再执行 ./install.sh connect pi 安装新版；不会改写或删除手改内容，也不会覆盖已有备份。")
+    }
+    private func piLegacyError() -> SetupError {
+        let path = config(.pi).path
+        return SetupError("检测到已有 Pi 扩展文件（无安装收据或非本次安装），未自动覆盖。恢复方法：先自行备份当前文件到新的备份路径（不要覆盖已有备份），再手动移走或删除 \(path)，然后执行 ./install.sh connect pi 安装新版；不会自动改写或覆盖备份。")
+    }
     private func handler(_ a: Agent, _ event: String) -> JSON {
         let bin = "\"$HOME/.notch-island/bin/notch-island-hook\""
         // A shell builtin skips even dyld startup on a cleanly stopped island.
@@ -146,11 +163,37 @@ struct Registry {
         return encoded
     }
 
+    // Resolve symlinks only on the longest existing prefix, then append missing
+    // components. Foundation's URL resolution is inconsistent for missing paths under
+    // /private/var (and /private/tmp), which would make a valid temporary HOME fail.
+    static func canonicalPath(_ path: String) -> String? {
+        var current = URL(fileURLWithPath: path).standardizedFileURL.path
+        var missing: [String] = []
+        while true {
+            var info = stat()
+            if lstat(current, &info) == 0 {
+                guard let resolved = realpath(current, nil) else { return nil }
+                defer { free(resolved) }
+                var base = String(cString: resolved)
+                for part in missing {
+                    base = base == "/" ? "/" + part : base + "/" + part
+                }
+                return base
+            }
+            guard errno == ENOENT else { return nil }
+            let parent = (current as NSString).deletingLastPathComponent
+            guard !parent.isEmpty, parent != current else { return nil }
+            missing.insert((current as NSString).lastPathComponent, at: 0)
+            current = parent
+        }
+    }
     private func read(_ file: URL) throws -> Data? {
-        let parent = file.deletingLastPathComponent().standardizedFileURL
-        let base = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
-        let resolved = parent.resolvingSymlinksInPath().path
-        guard resolved.hasPrefix(base + "/") else { throw SetupError("配置目录不在用户目录中：" + file.path) }
+        let parent = file.deletingLastPathComponent()
+        guard let base = Registry.canonicalPath(root),
+              let resolved = Registry.canonicalPath(parent.path),
+              resolved.hasPrefix(base == "/" ? "/" : base + "/") else {
+            throw SetupError("配置目录不在用户目录中：" + file.path)
+        }
         var info = stat()
         if lstat(file.path, &info) != 0 {
             if errno == ENOENT { return nil }
@@ -177,6 +220,14 @@ struct Registry {
         return extensions.appendingPathComponent(plugin)
     }
     private func hash(_ bytes: Data) -> String { Data(SHA256.hash(data: bytes)).base64EncodedString() }
+    private func atomicWrite(_ data: Data, to file: URL) throws {
+        let temp = file.path + ".tmp-" + UUID().uuidString
+        try data.write(to: URL(fileURLWithPath: temp), options: .withoutOverwriting)
+        if rename(temp, file.path) != 0 {
+            try? fm.removeItem(atPath: temp)
+            throw SetupError("写入配置失败：" + file.path)
+        }
+    }
     private struct Receipt: Codable { let backup: String?; let original: String?; let installed: String }
     func receipt(_ a: Agent) -> URL { URL(fileURLWithPath: root + "/.notch-island/install/" + a.rawValue + ".json") }
 
@@ -196,24 +247,35 @@ struct Registry {
                         restored = original
                     } else { restored = nil }
                 } else {
-                    guard a != .opencode && a != .pi else { throw SetupError("插件已被手动修改，未删除") }
+                    if a == .pi { throw piManualError() }
+                    guard a != .opencode else { throw SetupError("插件已被手动修改，未删除") }
                     restored = try merge(existing, agent: a, remove: true)
                     _ = try backup(file, existing)
                 }
                 guard try read(file) == existing else { throw SetupError("配置已变化，请重试") }
-                if let restored { try restored.write(to: file, options: .atomic) }
+                if let restored { try atomicWrite(restored, to: file) }
                 else { try fm.removeItem(at: file) }
             }
             try fm.removeItem(at: marker)
             return
         }
         if connected(a) { return }
-        guard previous == nil else { throw SetupError("已接入的配置有改动，请先断开再重新接入") }
+        if let previous {
+            if a == .pi, let existing {
+                if hash(existing) == previous.installed { throw piUpgradeError() }
+                throw piManualError()
+            }
+            throw SetupError("已接入的配置有改动，请先断开再重新接入")
+        }
         if let existing, String(decoding: existing, as: UTF8.self).contains("notch-island-hook") {
+            if a == .pi { throw piLegacyError() }
             throw SetupError("检测到已有 Notch Island 探针，请先使用原安装工具断开，避免重复上报")
         }
         let verbatim = a == .opencode || a == .pi
-        if verbatim && existing != nil { throw SetupError("同名插件已存在，未覆盖") }
+        if verbatim && existing != nil {
+            if a == .pi { throw piLegacyError() }
+            throw SetupError("同名插件已存在，未覆盖")
+        }
         let output = try verbatim ? pluginBytes(a) : merge(existing, agent: a, remove: false)
         for dir in [file, marker] { try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
         let copy = try existing.map { try backup(file, $0) }
@@ -221,7 +283,7 @@ struct Registry {
         try JSONEncoder().encode(record).write(to: marker, options: .withoutOverwriting)
         do {
             guard try read(file) == existing else { throw SetupError("配置已变化，请重试") }
-            try output.write(to: file, options: .atomic)
+            try atomicWrite(output, to: file)
             chmod(file.path, 0o600)
         } catch { try? fm.removeItem(at: marker); throw error }
     }
