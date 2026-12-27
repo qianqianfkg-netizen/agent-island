@@ -115,7 +115,13 @@ struct IslandView: View {
                     Spacer(minLength: 2)
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(s.status.label).foregroundStyle(s.status.color)
-                        Text(s.since, style: .timer).monospacedDigit().fixedSize().frame(width: 68, alignment: .trailing).foregroundStyle(.white.opacity(0.67))
+                        Group {
+                            if let elapsed = s.elapsedText {
+                                Text(elapsed)
+                            } else {
+                                Text(s.since, style: .timer)
+                            }
+                        }.monospacedDigit().fixedSize().frame(width: 68, alignment: .trailing).foregroundStyle(.white.opacity(0.67))
                     }.font(.system(size: 11, weight: .medium))
                 }.padding(.leading, 8).frame(height: 54).contentShape(Rectangle())
             }.buttonStyle(.plain).help(hint)

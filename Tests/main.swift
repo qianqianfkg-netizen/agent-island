@@ -48,6 +48,53 @@ func launchFakeCodex(root: String) throws -> Process {
     }
 testStates()
 
+func testElapsedTimer() {
+    let store = Store()
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    var ts: Int64 = 1
+    func emit(_ id: String, _ kind: Event.Kind, at offset: TimeInterval) {
+        var e = Event(agent: .dsh, id: id, event: kind)
+        e.ts = ts; ts += 1
+        store.apply(e, now: t0.addingTimeInterval(offset))
+    }
+    // Running and waiting keep the live timer path (no frozen elapsed).
+    emit("live", .working, at: 0)
+    emit("live", .pending, at: 2)
+    check(store.sessions["dsh:live"]?.elapsedText, nil)
+    // Completion freezes the elapsed time measured from the current since (pending reset it at 2).
+    emit("live", .done, at: 5)
+    check(store.sessions["dsh:live"]?.elapsedText, "0:03")
+    check(store.sessions["dsh:live"]?.since, t0.addingTimeInterval(5))
+    // Duplicate terminal events do not advance or refresh the frozen elapsed time.
+    emit("live", .done, at: 9)
+    check(store.sessions["dsh:live"]?.elapsedText, "0:03")
+    check(store.sessions["dsh:live"]?.updated, t0.addingTimeInterval(5))
+    // A different terminal outcome keeps the already-completed elapsed time.
+    emit("live", .error, at: 12)
+    check(store.sessions["dsh:live"]?.status, .error)
+    check(store.sessions["dsh:live"]?.elapsedText, "0:03")
+    // Error terminal state also freezes; duplicate error does not advance it.
+    emit("err", .working, at: 0)
+    emit("err", .error, at: 7)
+    check(store.sessions["dsh:err"]?.elapsedText, "0:07")
+    emit("err", .error, at: 20)
+    check(store.sessions["dsh:err"]?.elapsedText, "0:07")
+    // A new turn in the same session restarts timing from scratch.
+    emit("live", .working, at: 20)
+    check(store.sessions["dsh:live"]?.elapsedText, nil)
+    check(store.sessions["dsh:live"]?.since, t0.addingTimeInterval(20))
+    emit("live", .done, at: 24)
+    check(store.sessions["dsh:live"]?.elapsedText, "0:04")
+    // A lone terminal event without prior activity freezes at zero.
+    emit("only", .done, at: 0)
+    check(store.sessions["dsh:only"]?.elapsedText, "0:00")
+    // Long turns use h:mm:ss like the live timer.
+    emit("long", .working, at: 0)
+    emit("long", .done, at: 3661)
+    check(store.sessions["dsh:long"]?.elapsedText, "1:01:01")
+}
+testElapsedTimer()
+
 func testDSHLabels() {
     let store = Store()
     var a = Event(agent: .dsh, id: "a", event: .pending)

@@ -45,6 +45,18 @@ struct Session: Identifiable {
     // Incremented only by real activity after a terminal event. Duplicate terminal
     // events keep it, so a row the user has already clicked stays identifiable.
     var generation: UInt64 = 0
+    // Seconds elapsed for the current turn once it reaches a terminal state.
+    // Nil while running/waiting so the live timer keeps counting.
+    var frozenElapsed: TimeInterval?
+
+    var elapsedText: String? {
+        guard let frozenElapsed else { return nil }
+        let total = max(0, Int(frozenElapsed))
+        let hours = total / 3600, minutes = (total % 3600) / 60, seconds = total % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, seconds)
+            : String(format: "%d:%02d", minutes, seconds)
+    }
 
     var project: String {
         // Codex's first line is always the workspace directory; a hook title may be a prompt.
@@ -278,6 +290,16 @@ final class Store {
         }
         var s = old ?? Session(id: e.key, agent: e.agent, status: status, since: now, updated: now)
         s.generation = generation
+        let wasTerminal = s.status == .done || s.status == .error
+        if status == .done || status == .error {
+            if wasTerminal, let frozen = s.frozenElapsed {
+                s.frozenElapsed = frozen
+            } else {
+                s.frozenElapsed = max(0, now.timeIntervalSince(s.since))
+            }
+        } else {
+            s.frozenElapsed = nil
+        }
         if status != s.status { s.since = now }
         s.status = status
         s.updated = now
