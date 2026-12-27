@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1200" height="432" viewBox="0 0 1200 432" role="img" aria-labelledby="title desc">
+  <title id="title">Agent Island</title>
+  <desc id="desc">悬停展开 Mac 屏幕顶部的状态岛。DeepSeek Harness 等待审批，Codex 正在运行，Claude Code 已完成。</desc>
+  <defs>
+    <clipPath id="canvas"><rect width="1200" height="432" rx="30"/></clipPath>
+    <clipPath id="screen"><rect x="526" y="66" width="696" height="520" rx="30"/></clipPath>
+    <radialGradient id="graphite" cx=".6" cy="0" r=".89">
+      <stop stop-color="#29394b"/><stop offset=".65" stop-color="#101722"/><stop offset="1" stop-color="#090d15"/>
+    </radialGradient>
+    <linearGradient id="aluminium" x2=".72" y2="1">
+      <stop stop-color="#67788b"/><stop offset=".26" stop-color="#3e4d60"/><stop offset=".72" stop-color="#151d2a"/>
+    </linearGradient>
+    <linearGradient id="sky" x1=".25" y1="0" x2=".9" y2=".82">
+      <stop stop-color="#305aa2"/><stop offset=".42" stop-color="#5eb5e4"/>
+      <stop offset=".8" stop-color="#b3e6db"/><stop offset="1" stop-color="#f8d79e"/>
+    </linearGradient>
+    <linearGradient id="crest" x1="0" y1=".5" x2=".92" y2=".4">
+      <stop stop-color="#11244d"/><stop offset=".52" stop-color="#3b83ca"/><stop offset="1" stop-color="#85e9e4"/>
+    </linearGradient>
+    <linearGradient id="tide" x2=".1" y2="1">
+      <stop stop-color="#599edc"/><stop offset=".64" stop-color="#254786"/><stop offset="1" stop-color="#0c2348"/>
+    </linearGradient>
+    <linearGradient id="inlet" x2=".97" y2=".28">
+      <stop stop-color="#142551"/><stop offset=".72" stop-color="#1d7ca0"/><stop offset="1" stop-color="#62d5bf"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#canvas)">
+    <rect width="1200" height="432" fill="url(#graphite)"/>
+    <g id="brand" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, sans-serif">
+      <image x="44" y="48" width="158" height="158" xlink:href="../../../docs/assets/app-icon.png"/>
+      <text x="57" y="278" font-size="72" letter-spacing="-2.2" font-weight="700" fill="#f7f9ff">Agent Island</text>
+      <text x="59" y="346" font-size="32" font-weight="500" fill="#cedaeb">哪个 Agent 在等你？</text>
+    </g>
+    <rect x="512" y="52" width="724" height="548" rx="44" fill="#05080d" stroke="url(#aluminium)" stroke-width="3"/>
+    <g id="desktop" clip-path="url(#screen)">
+      <rect x="526" y="66" width="696" height="520" fill="url(#sky)"/>
+      <path d="M526 118 C686 139 704 361 922 335 S1126 160 1230 178 V580 H526Z" fill="url(#crest)"/>
+      <path d="M526 169 C710 188 719 410 948 363 S1128 188 1230 185 V580 H526Z" fill="url(#tide)"/>
+      <path d="M526 256 C713 254 760 482 967 394 S1146 224 1230 212 V580 H526Z" fill="url(#inlet)"/>
+      <path d="M526 310 C745 303 775 510 992 412 S1161 252 1230 250 V580 H526Z" fill="url(#tide)"/>
+      <rect x="526" y="66" width="696" height="38" fill="#e9f4ff" opacity=".24"/>
+      <!-- Both snapshots use the same three synthetic sessions in the debug app. -->
+      <image x="773.375" y="66" width="201.25" height="37.917" xlink:href="closed.png"/>
+      <image id="sessions" x="559" y="66" width="630" height="306.25" xlink:href="open.png"/>
+      <path id="pointer" transform="translate(960 88) scale(.84)" d="M0 0V33L8 25L14 38L21 35L15 22H27Z"
+            fill="#101116" stroke="white" stroke-width="2.4" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,21 @@
+{
+  "width": 1200,
+  "fps": 25,
+  "duration": 5.6,
+  "colors": 256,
+  "dither": "bayer",
+  "clip_to_base_alpha": true,
+  "reveals": [
+    {
+      "id": "sessions", "axis": "y", "start": 1.04, "end": 1.48,
+      "exit": {"start": 4.68, "end": 4.96}
+    }
+  ],
+  "layers": [
+    {
+      "id": "pointer",
+      "enter": {"start": 0.36, "end": 1.16, "from": [106, 126]},
+      "exit": {"start": 4.44, "end": 4.92, "to": [258, 72]}
+    }
+  ]
+}

@@ -1,74 +1,105 @@
-# Agent Island
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/hero.png">
+    <img src="assets/readme/hero.gif" width="100%" alt="Agent Island 悬停演示：DeepSeek Harness 等待审批，Codex 正在运行测试，Claude Code 已完成">
+  </picture>
+</p>
 
-> 你的 AI 编程 Agent 正在等审批，而你切到了另一个窗口。
+<p align="center">
+  <strong>Agent Island · Mac 上的 AI 任务状态岛</strong><br>
+  在屏幕顶部看进度，悬停看详情，点击切回应用。
+</p>
 
-macOS 14+ 原生灵动岛状态监控：主屏顶部三个数字汇总**运行中 / 待处理或出错 / 已完成未读**，悬停展开逐条会话，点击卡片切回宿主。纯 Swift + AppKit/SwiftUI，零依赖、无轮询；Unix Socket 事件驱动，空闲销毁面板。无联网、无遥测，不采集提示词或对话正文。
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#接入指南">接入指南</a> ·
+  <a href="assets/readme/hero.png">静态预览</a> ·
+  <a href="docs/installation.md">安装说明</a>
+</p>
 
-![Agent Island 展开态](docs/assets/hero.png)
+三个数字从左到右表示 **运行中、待处理或出错、已完成未读**。比如上图的[三条模拟任务](assets/readme/source/open.png)中，Codex 在跑测试，DeepSeek Harness 在等你审批，Claude Code 已经完成。点开需要处理的那一行，回到原应用就能继续。
 
-## 界面预览
+## 快速开始
 
-| 收起态（3 个数字） | 展开态（多款 Agent 同屏） |
-| :---: | :---: |
-| ![收起态](docs/assets/compact.png) | ![展开态](docs/assets/detail.png) |
+需要 **macOS 14 或更高版本**。如果装过旧版 Notch Island，请先卸载，两者共用本地通信路径。
 
-截图由仓库自带离线调试模式真实渲染；`hero.png` 为渲染图叠加深色背景，非手工 P 图。
+### 1. 安装应用
 
-## 支持的 Agent
+在 [发布页](https://github.com/qianqianfkg-netizen/agent-island/releases) 查找以 `Agent-Island-` 开头的 ZIP。Apple 芯片选 `arm64`，Intel 芯片选 `x86_64`。如果还没有适合你的安装包，展开下方的「从源码安装」。
 
-| Agent | 配置入口 | 实测状态 |
-| :--- | :--- | :--- |
-| Antigravity | `~/.gemini/config/hooks.json` | 已实机验证 |
-| DeepSeek Harness (`dsh`) | 本地插件 `dsh-agent-island` | 已实机验证 |
-| Claude Code | `~/.claude/settings.json` | 隔离测试通过 |
-| Codex | `~/.codex/hooks.json` | 隔离测试通过；接入后需在 Codex CLI 执行 `/hooks`，或在 ChatGPT/Codex 桌面端打开 设置 > Hooks 允许（`connect` 会提示） |
-| Cursor | `~/.cursor/hooks.json` | 隔离测试通过；暂不支持原生审批 Hook |
-| Gemini CLI | `~/.gemini/settings.json` | 隔离测试通过 |
-| GitHub Copilot CLI | `~/.copilot/hooks/agent-island.json` | 实验性；字段随 CLI 版本变化 |
-| OpenCode | `~/.config/opencode/plugins/agent-island.js` | 隔离测试通过 |
-| Pi | `~/.pi/agent/extensions/agent-island.js` | 隔离测试通过 |
-| 豆包工作 | 个人插件（`com.doubao/hooks/hooks.json`，导出 ZIP 后在豆包工作客户端上传启用） | 官方 Hooks 规范核对；本机未安装真实客户端，隔离测试通过 |
-| WorkBuddy | 本地插件市场（`.codebuddy-plugin/plugin.json` + `hooks/hooks.json`，在 WorkBuddy 插件管理中安装启用） | 官方插件 Hook 规范核对（桌面端 5.3.5+）；本机未安装真实客户端，隔离测试通过 |
+解压后双击 **`安装助手.command`**。它会把 App 复制到你的“应用程序”文件夹，尝试启动并打开“隐私与安全性”。也可以手动把 `Agent Island.app` 拖进“应用程序”，再从那里打开。
 
-## 安装与接入
+> 安装包仅做了临时签名，未经 Apple 公证。若首次打开被拦截，请先确认下载来源可信，再按[安装说明](docs/installation.md)处理。解压后的 `INSTALL.html` 也可以离线查看。
 
-普通用户直接使用维护者打出的 ZIP：解压后双击 `安装助手.command`（复制到 `~/Applications`、尝试首次打开并直接打开“系统设置 → 隐私与安全性”），或手动拖入“应用程序”后双击 `打开隐私与安全性.command`/`.webloc` 处理未公证拦截。已正常运行的每次启动不会强制打开系统设置；详细步骤见 [安装说明](docs/installation.md)。
+<details>
+<summary><strong>从源码安装</strong>（需要 Xcode Command Line Tools 和 Swift 5.9+）</summary>
 
-从源码安装需要 Command Line Tools（Swift 5.9+），不需要 npm。普通用户执行，不要 sudo：
-
-```sh
-git clone https://github.com/qianqianfkg-netizen/agent-island.git && cd agent-island
-./install.sh                         # 编译、安装、启动；不改 Agent 配置，不设登录项
-./install.sh install --login antigravity dsh
-./install.sh connect claude codex cursor gemini copilot opencode pi
-./install.sh connect antigravity
-./install.sh connect dsh             # 校验稳定位置/插件完整性，备份 desktop 配置并打印本地插件目录与确认步骤
-./install.sh connect doubao          # 校验并导出豆包工作个人插件 ZIP/目录（需在豆包工作客户端上传启用）
-./install.sh connect workbuddy       # 校验并导出 WorkBuddy 本地插件市场目录/ZIP（需在 WorkBuddy 插件管理安装）
-```
-
-### 豆包工作与 WorkBuddy（插件式手动接入）
-
-两者都只使用官方插件 Hook 接口，由 Agent Island 校验随包插件、预览配置、备份旧导出包并生成导出目录/ZIP；**不直接改写宿主配置、不登录或上传账号、不自动安装插件**，导出成功不代表已接入，仍需在宿主插件管理中确认。
-
-- **豆包工作**：仅支持独立桌面客户端 `DoubaoWork.app`（不包含豆包聊天客户端、豆包 CLI、飞书入口）。菜单「管理 Agent → 豆包工作 → 准备豆包工作插件…」或 `./install.sh connect doubao` 导出 `doubao-agent-island.zip`；在豆包工作「插件·技能·伙伴 → 插件 → 添加/上传插件」上传个人 ZIP 并启用。Hooks 仅支持个人插件，事件为 `UserPromptSubmit/PreToolUse/PostToolUse/Stop`，没有会话开始/结束、审批或独立错误事件。
-- **WorkBuddy**：面向腾讯 WorkBuddy 桌面端（`WorkBuddy.app`，5.3.5+ 官方更新日志起支持扩展插件 Hook；不包含 WorkBuddy AI 国际版或 WorkBuddy Code IDE 插件）。菜单「管理 Agent → WorkBuddy → 准备 WorkBuddy 插件…」或 `./install.sh connect workbuddy` 导出本地插件市场目录与 ZIP；在 WorkBuddy 插件页面添加本地插件市场后安装启用 `agent-island`，或按提示由你自行执行 WorkBuddy Code CLI 的 `/plugin marketplace add <目录>` 与 `/plugin install agent-island@agent-island-local`。
-- 详细接口来源、能力差异与未验证项见 [验证与限制](docs/validation.md) 及 `integrations/*-agent-island/README.md`。
-
-DSH 在菜单“管理 Agent → DSH → 安装/更新 DSH 插件…”确认后，可直接在 Finder 显示并选中随包插件目录、复制完整路径，再在 DSH 桌面插件管理器选择本地插件目录确认；已有插件会提示更新步骤，未安装 DSH 不会创建配置或误报成功。旧版 Notch Island 与本应用共用 Socket 路径，请先卸载原版。为兼容上游路径约定，二进制名仍为 `NotchIsland`，状态目录仍为 `~/.notch-island/`。
-
-菜单或 `./install.sh disconnect <agent>` 可断开；`./install.sh uninstall` 恢复配置并移除应用，保留备份。接入前先读 [验证与限制](docs/validation.md)。
-
-## 后台 Pi（RPC）
-Codex 或 AGY 通过 MCP 派发的 Pi 任务会显示“后台”标识。正常完成后默认静音，5 秒后自动归档。点击卡片不会切换窗口，出错和待处理仍会提醒。
-在菜单“后台任务完成后归档”中可选立即、5 秒、15 秒、30 秒、1 分钟或永不。新一轮活动会取消旧倒计时。此设置适用于所有 Pi RPC 会话，手动打开的交互会话不受影响。
-
-## 验证
+用普通账户在终端运行，无需 `sudo`。
 
 ```sh
-./check.sh                  # Swift 断言 + 原生 Hook/DSH 插件隔离测试
-sh Tests/install.sh         # 临时 HOME 安装、升级、还原
-/usr/bin/python3 Tests/measure.py  # 先 build，短暂展示测试面板测内存
+git clone https://github.com/qianqianfkg-netizen/agent-island.git
+cd agent-island
+./install.sh
 ```
 
-架构与实测基线见 [docs/validation.md](docs/validation.md)，DSH 插件见 [插件说明](integrations/dsh-agent-island/README.md)。MIT 许可见 [LICENSE](LICENSE)。
+脚本会编译、安装并启动应用。默认不修改任何 Agent 配置，也不开启登录时启动。
+
+</details>
+
+### 2. 接入一个 Agent
+
+点击菜单栏的**胶囊图标 → 管理 Agent**，选择已安装的 Agent，点「一键接入…」，核对配置路径和备份说明后再确认。
+
+如果用的是 **Codex、DeepSeek Harness、豆包工作或 WorkBuddy**，先按[接入指南](#接入指南)完成额外授权或插件安装。
+
+### 3. 试一个任务
+
+重新打开刚接入的 Agent，发起一个任务，然后切到别的应用。留意主屏顶部蓝色 ▶ 旁的数字。任务完成后，绿色 ✓ 旁的数字会增加。没有任务时，状态岛会隐藏，菜单栏的胶囊图标仍在。
+
+## 接入指南
+
+支持 11 款 Agent。其中 **Claude Code、Antigravity、Cursor、Gemini CLI、GitHub Copilot CLI、OpenCode、Pi** 都可以直接从「管理 Agent」接入。
+
+- Claude Code 可以提醒权限请求。Antigravity 能提醒明确的提问，但和 Cursor 一样，没有原生审批提醒。长时间运行不会被当成等待审批。
+- GitHub Copilot CLI 为实验性支持，事件字段可能随版本变化。Pi 如果显示「旧版待升级」，按提示移除旧版扩展后再接入。
+
+### 需要额外确认的 4 款 Agent
+
+| Agent | 还需要做什么 |
+| --- | --- |
+| Codex | 一键接入后，在 CLI 执行 `/hooks`，或在 ChatGPT / Codex 桌面端的「设置 → Hooks」允许 `agent-island`，再重启 Codex。 |
+| DeepSeek Harness（DSH） | 选「安装/更新 DSH 插件…」，在 DSH 插件管理器中添加提示的本地目录，确认后重启。支持 0.3.x 和 0.4.x。 |
+| 豆包工作 | 选「准备豆包工作插件…」，在独立桌面客户端上传导出的个人插件 ZIP 并启用。 |
+| WorkBuddy | 选「准备 WorkBuddy 插件…」，在桌面端 5.3.5+ 添加导出的本地插件市场，安装并启用 `agent-island`。 |
+
+DSH 支持审批提醒。Codex 只监控本地会话，能提醒必须回答才能继续的提问，**不提醒人工审批**。豆包工作没有审批或独立错误事件。
+
+豆包工作和 WorkBuddy 已通过隔离测试，真实客户端接入仍待验证。导出插件后需要在对应客户端手动启用。详见[接入步骤](docs/installation.md)和[验证记录](docs/validation.md)。
+
+## 日常使用
+
+- **找出需要处理的任务。** 待处理和出错的会话排在前面。有错误时，中间的黄色暂停符号会变成红色感叹号。
+- **切回工作现场。** 点击卡片通常会激活对应应用。普通终端只能切回应用，WezTerm 和 tmux 会尝试定位到原分屏。点行尾的 × 只会移除卡片，任务继续执行。
+- **选择想听到的提醒。** 在菜单栏分别开关待处理、出错和完成提示音，也可以选择「全部静音」。
+- **减少后台任务打扰。** Pi 的后台 RPC 任务正常完成后默认静音，5 秒后归档。点击这类卡片不会切换窗口。归档时间可在「后台任务完成后归档」里调整，出错和待处理仍会提醒。
+
+## 隐私与数据
+
+Agent Island 使用 Swift、AppKit 和 SwiftUI 开发，零第三方依赖。状态通过本机 Unix Socket 传递，无需定时轮询。应用不联网、无遥测，不采集提示词或对话正文。
+
+**共享屏幕时请留意预览。** 展开的列表和自动预览可能显示项目目录名、会话标题、工具名或文件名。任务状态只保存在内存中。
+
+应用只在你确认后修改对应的 Agent 配置，并保留已有备份。DSH、豆包工作和 WorkBuddy 的插件由你在各自应用里管理。
+
+<details>
+<summary><strong>如何升级、断开或卸载？</strong></summary>
+
+- **升级**时先退出，用新版 App 替换同一位置的旧版，再重新打开。
+- **断开**时在「管理 Agent」里点「断开接入…」。DSH、豆包工作和 WorkBuddy 的插件请在各自应用里移除。
+- **卸载**前先断开接入，再退出并移除 App。源码安装可用 `./install.sh uninstall`。备份会保留。
+
+</details>
+
+[安装、升级与移除](docs/installation.md) · [数据边界与验证记录](docs/validation.md) · [DSH 插件说明](integrations/dsh-agent-island/README.md)
+
+基于 [Notch Island](https://github.com/MANISH007700/notch-island) 开发，沿用 `NotchIsland` 可执行文件名和 `~/.notch-island/` 状态目录。采用 [MIT 许可证](LICENSE)。
