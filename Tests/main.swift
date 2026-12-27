@@ -872,7 +872,34 @@ func testProbeAndAttach() throws {
     let translocated = try makeApp(root + "/AppTranslocation/ABC/Agent Island.app", helper: "#!/bin/sh\n")
     if case .wrongLocation(let message) = probe.inspect(app: translocated) {
         precondition(message.contains("AppTranslocation") || message.contains("临时"))
+        precondition(message.contains("不是安全拦截"))
     } else { fatalError("AppTranslocation accepted") }
+
+    // Install-location guidance is separate from Gatekeeper; only GUI bundle launches show it.
+    check(probe.installIssue(app: downloads), .unstable(downloads.standardizedFileURL.path))
+    check(probe.installIssue(app: translocated), .translocated)
+    if let guide = probe.launchGuidance(app: translocated, isBundle: true, isTest: false) {
+        precondition(guide.title.contains("应用程序"))
+        precondition(guide.message.contains("AppTranslocation"))
+        precondition(guide.message.contains("不是安全拦截"))
+        precondition(guide.message.contains("/Applications"))
+        precondition(guide.message.contains("~/Applications"))
+        precondition(guide.message.contains("隐私与安全性"))
+        precondition(guide.message.contains("仍要打开"))
+        precondition(guide.message.contains("不会自动放行"))
+        precondition(guide.openPrivacyTitle.contains("隐私与安全性"))
+    } else { fatalError("missing install guidance") }
+    if let guide = probe.launchGuidance(app: downloads, isBundle: true, isTest: false) {
+        precondition(guide.message.contains("下载或临时目录"))
+        precondition(guide.message.contains("不是安全拦截"))
+    } else { fatalError("missing download guidance") }
+    precondition(probe.launchGuidance(app: translocated, isBundle: false, isTest: false) == nil)
+    precondition(probe.launchGuidance(app: translocated, isBundle: true, isTest: true) == nil)
+    precondition(probe.launchGuidance(app: app, isBundle: true, isTest: false) == nil)
+    check(InstallGuide.privacySecurityLink, "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension")
+    precondition(InstallGuide.manualPrivacyPath.contains("隐私与安全性"))
+    let tempApp = try makeApp(root + "/tmp/Agent Island.app", helper: "#!/bin/sh\n")
+    if case .unstable = probe.installIssue(app: tempApp) {} else { fatalError("temporary path accepted") }
 
     // Missing probe is created only on explicit ensure/attach, and remains valid after same-location update.
     check(try probe.ensure(app: app), true)
@@ -942,6 +969,16 @@ func testProbeAndAttach() throws {
         precondition(!fm.fileExists(atPath: reg.config(.codex).path))
     }
 
+    // A known Agent Island app in an unstable location (e.g. Downloads) is reported as damaged
+    // with an actionable move hint instead of an unknown-location conflict.
+    let oldDownloads = try makeApp(root + "/Downloads/Agent Island Old.app", helper: "#!/bin/sh\n# old\n")
+    try fm.removeItem(atPath: probe.link.path)
+    let oldDownloadsTarget = (Registry.canonicalPath(oldDownloads.path) ?? oldDownloads.path) + Probe.helperSuffix
+    try fm.createSymbolicLink(atPath: probe.link.path, withDestinationPath: oldDownloadsTarget)
+    if case .damaged(let message) = probe.inspect(app: app) {
+        precondition(message.contains("非稳定位置"))
+    } else { fatalError("unstable app link should be reported as damaged") }
+
     // A valid managed helper at another stable app path is accepted as compatible.
     let legacy = try makeApp(root + "/Applications/Agent Island Legacy.app", helper: "#!/bin/sh\n# legacy\n")
     try fm.removeItem(atPath: probe.link.path)
@@ -987,6 +1024,11 @@ func testSetup() throws {
         let file = reg.config(agent)
         check(reg.connected(agent), false)
         precondition(!fm.fileExists(atPath: file.path))
+        if PluginHost(agent: agent) != nil {
+            do { try reg.change(agent, remove: false); fatalError("plugin host accepted direct config write") } catch {}
+            do { try reg.attach(agent, appURL: URL(fileURLWithPath: home + "/Applications/Agent Island.app")); fatalError("plugin host accepted attach") } catch {}
+            continue
+        }
         let original = Data("{\"other\":1,\"hooks\":{\"Stop\":[{\"command\":\"keep\"}]}}\n".utf8)
         let verbatim = agent == .opencode || agent == .pi
         if !verbatim { try write(file, original) }
@@ -1322,4 +1364,250 @@ func testCodexRecovery() throws {
     check(recovered[0].event, .working)
 }
 try testCodexRecovery()
+
+func testDSHPlugin() throws {
+    requireTempHome()
+    let fm = FileManager.default
+    let root = home + "/dsh-plugin-root"
+    let repo = URL(fileURLWithPath: fm.currentDirectoryPath)
+    func makeApp(_ base: String) throws -> (URL, URL) {
+        let app = URL(fileURLWithPath: base + "/Applications/Agent Island.app")
+        try fm.createDirectory(atPath: app.path + "/Contents/Helpers", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: app.path + "/Contents/Resources/integrations", withIntermediateDirectories: true)
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>local.agent-island</string></dict></plist>
+        """
+        try Data(plist.utf8).write(to: URL(fileURLWithPath: app.path + "/Contents/Info.plist"))
+        let helper = app.path + Probe.helperSuffix
+        try Data("#!/bin/sh\n".utf8).write(to: URL(fileURLWithPath: helper))
+        precondition(chmod(helper, 0o755) == 0)
+        let resources = app.appendingPathComponent("Contents/Resources")
+        try fm.copyItem(at: repo.appendingPathComponent("integrations/dsh-agent-island"),
+                        to: resources.appendingPathComponent("integrations/dsh-agent-island"))
+        return (app, resources)
+    }
+    let (app, resources) = try makeApp(root)
+    let integrity = try DSHPlugin.validateBundled(resources: resources)
+    check(integrity.manifest.name, "dsh-agent-island")
+    check(integrity.manifest.version, "1.0.0")
+    check(integrity.manifest.enginesDSH, DSHPlugin.supportedEngines)
+    check(integrity.files, DSHPlugin.requiredFiles)
+    precondition(integrity.digest.count == 64)
+    _ = try DSHPlugin.stableBundled(root: root, resources: resources, appURL: app)
+    // Unstable location is rejected.
+    let (unstableApp, unstableResources) = try makeApp(root + "/Downloads")
+    do {
+        _ = try DSHPlugin.stableBundled(root: root, resources: unstableResources, appURL: unstableApp)
+        fatalError("unstable app accepted")
+    } catch {
+        precondition(error.localizedDescription.contains("应用程序") || error.localizedDescription.contains("稳定"))
+    }
+    // Missing bundled file is rejected as incomplete.
+    let (brokenApp, brokenResources) = try makeApp(root + "/Broken")
+    try fm.removeItem(at: brokenResources.appendingPathComponent("integrations/dsh-agent-island/index.js"))
+    do {
+        _ = try DSHPlugin.stableBundled(root: root, resources: brokenResources, appURL: brokenApp)
+        fatalError("incomplete plugin accepted")
+    } catch {
+        precondition(error.localizedDescription.contains("DSH 插件"))
+    }
+    // Plan states: not installed, fresh, existing/update/current.
+    let registry = Registry(root: root, resources: resources)
+    let notInstalled = try DSHPlugin.plan(root: root, resources: resources, appURL: app)
+    check(notInstalled.state, .notInstalled)
+    precondition(notInstalled.installSteps.contains("未备份") && notInstalled.installSteps.contains("未安装插件"))
+    precondition(!notInstalled.stateDescription.contains("成功"))
+    try fm.createDirectory(atPath: root + "/.dsh/profiles/desktop", withIntermediateDirectories: true)
+    let fresh = try DSHPlugin.plan(root: root, resources: resources, appURL: app)
+    check(fresh.state, .fresh(version: "1.0.0"))
+    precondition(fresh.installSteps.contains("本地目录") && fresh.installSteps.contains("重启 DSH"))
+    precondition(fresh.installSteps.contains("不算安装完成"))
+    let profile = root + "/.dsh/profiles/desktop"
+    let config = profile + "/package.json"
+    let original = Data("{\"dependencies\":{\"dsh-agent-island\":\"0.9.0\"},\"keep\":true}\n".utf8)
+    try original.write(to: URL(fileURLWithPath: config))
+    let sentinel = Data("user-backup-sentinel\n".utf8)
+    try sentinel.write(to: URL(fileURLWithPath: config + ".bak-agent-island"))
+    try Data("patch: keep\n".utf8).write(to: URL(fileURLWithPath: profile + "/cordis.patch.yml"))
+    let backup = try registry.backupDSH()
+    check(try Data(contentsOf: URL(fileURLWithPath: config + ".bak-agent-island")), sentinel)
+    check(try Data(contentsOf: URL(fileURLWithPath: config)), original)
+    check(backup.backupPaths.count, 2)
+    check(backup.createdPaths.count, 2)
+    precondition(backup.summary.contains("新建备份"))
+    let existing = try DSHPlugin.plan(root: root, resources: resources, appURL: app)
+    check(existing.state, .existing(spec: "0.9.0", installedVersion: nil))
+    precondition(existing.stateDescription.contains("已有 dsh-agent-island"))
+    precondition(existing.installSteps.contains("更新步骤") && existing.installSteps.contains("不算更新完成"))
+    let modules = profile + "/node_modules/dsh-agent-island"
+    try fm.createDirectory(atPath: modules, withIntermediateDirectories: true)
+    try Data("{\"name\":\"dsh-agent-island\",\"version\":\"0.9.0\"}\n".utf8).write(to: URL(fileURLWithPath: modules + "/package.json"))
+    let old = try DSHPlugin.plan(root: root, resources: resources, appURL: app)
+    check(old.state, .existing(spec: "0.9.0", installedVersion: "0.9.0"))
+    precondition(old.stateDescription.contains("需要更新"))
+    try Data("{\"name\":\"dsh-agent-island\",\"version\":\"1.0.0\"}\n".utf8).write(to: URL(fileURLWithPath: modules + "/package.json"))
+    let current = try DSHPlugin.plan(root: root, resources: resources, appURL: app)
+    check(current.state, .existing(spec: "0.9.0", installedVersion: "1.0.0"))
+    precondition(current.stateDescription.contains("与随包版本一致") && current.stateDescription.contains("仍需在 DSH 插件管理器中确认"))
+    // DSH app detection without profile marks fresh rather than not installed.
+    let appOnlyRoot = home + "/dsh-app-only"
+    let (appOnlyApp, appOnlyResources) = try makeApp(appOnlyRoot)
+    let appOnly = try DSHPlugin.plan(root: appOnlyRoot, resources: appOnlyResources, appURL: appOnlyApp,
+                                     dshAppURL: URL(fileURLWithPath: "/Applications/DSH.app"))
+    check(appOnly.state, .fresh(version: "1.0.0"))
+    // Invalid config is refused before any backup is attempted.
+    let invalidRoot = home + "/dsh-invalid"
+    let (invalidApp, invalidResources) = try makeApp(invalidRoot)
+    try fm.createDirectory(atPath: invalidRoot + "/.dsh/profiles/desktop", withIntermediateDirectories: true)
+    try Data("broken".utf8).write(to: URL(fileURLWithPath: invalidRoot + "/.dsh/profiles/desktop/package.json"))
+    do {
+        _ = try DSHPlugin.plan(root: invalidRoot, resources: invalidResources, appURL: invalidApp)
+        fatalError("invalid DSH config accepted")
+    } catch {
+        precondition(error.localizedDescription.contains("不是 JSON"))
+    }
+    precondition(!fm.fileExists(atPath: invalidRoot + "/.dsh/profiles/desktop/package.json.bak-agent-island"))
+    // Damaged bundled plugin prevents backupDSH from writing any backup.
+    let damagedRoot = home + "/dsh-damaged"
+    try fm.createDirectory(atPath: damagedRoot + "/.dsh/profiles/desktop", withIntermediateDirectories: true)
+    try Data("{\"dependencies\":{}}\n".utf8).write(to: URL(fileURLWithPath: damagedRoot + "/.dsh/profiles/desktop/package.json"))
+    let damagedRegistry = Registry(root: damagedRoot, resources: brokenResources)
+    do {
+        _ = try damagedRegistry.backupDSH()
+        fatalError("damaged plugin backup accepted")
+    } catch {
+        precondition(error.localizedDescription.contains("DSH 插件"))
+    }
+    precondition(!fm.fileExists(atPath: damagedRoot + "/.dsh/profiles/desktop/package.json.bak-agent-island"))
+}
+try testDSHPlugin()
+
+func testPluginIntegrations() throws {
+    requireTempHome()
+    let fm = FileManager.default
+    let repo = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    let root = home + "/plugin-root"
+    let app = root + "/Applications/Agent Island.app"
+    let resources = URL(fileURLWithPath: app + "/Contents/Resources")
+    let appURL = URL(fileURLWithPath: app)
+    func write(_ path: String, _ text: String, executable: Bool = false) throws {
+        try fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: URL(fileURLWithPath: path))
+        if executable { chmod(path, 0o755) }
+    }
+    try write(app + "/Contents/Info.plist", """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>local.agent-island</string></dict></plist>
+    """)
+    try write(app + "/Contents/Helpers/notch-island-hook", "#!/bin/sh\nexit 0\n", executable: true)
+    for host in PluginHost.allCases {
+        let dest = app + "/Contents/Resources/integrations/" + host.integrationDirectory
+        try fm.createDirectory(atPath: (dest as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try fm.copyItem(atPath: repo.appendingPathComponent("integrations/" + host.integrationDirectory).path, toPath: dest)
+    }
+    let reg = Registry(root: root, resources: resources)
+    for host in PluginHost.allCases {
+        let integrity = try PluginIntegration.validateBundled(resources: resources, host: host)
+        check(integrity.name, "agent-island")
+        check(integrity.version, "1.0.0")
+        check(integrity.files, host.requiredFiles)
+        precondition(!integrity.digest.isEmpty && integrity.hookCommand == host.expectedHookCommand)
+        check(integrity.events, host.events)
+        let notInstalled = try PluginIntegration.plan(root: root, resources: resources, appURL: appURL, host: host)
+        if case .notInstalled = notInstalled.state {} else { fatalError("\(host) should be not installed") }
+        precondition(notInstalled.stateDescription.contains("未检测到"))
+        precondition(notInstalled.preview.contains("--agent \(host.agent.rawValue)"))
+        do { _ = try PluginIntegration.export(root: root, resources: resources, appURL: appURL, host: host); fatalError("exported without host app") } catch {}
+        precondition(!fm.fileExists(atPath: PluginIntegration.exportDirectory(root: root, host: host)))
+        check(reg.installed(host.agent), false)
+    }
+    // Fake host app bundles in the isolated HOME.
+    for name in ["DoubaoWork", "WorkBuddy"] {
+        try write(root + "/Applications/" + name + ".app/Contents/Info.plist", "<plist><dict/></plist>")
+    }
+    check(reg.installed(.doubao), true)
+    check(reg.installed(.workbuddy), true)
+    check(reg.connected(.doubao), false)
+    check(reg.connected(.workbuddy), false)
+    do { try reg.change(.doubao, remove: false); fatalError("doubao direct config write accepted") } catch {}
+    do { try reg.attach(.workbuddy, appURL: appURL); fatalError("workbuddy attach accepted") } catch {}
+    for host in PluginHost.allCases {
+        let fresh = try PluginIntegration.plan(root: root, resources: resources, appURL: appURL, host: host)
+        if case .fresh(let version) = fresh.state { check(version, "1.0.0") } else { fatalError("\(host) should be fresh") }
+        let result = try PluginIntegration.export(root: root, resources: resources, appURL: appURL, host: host)
+        check(result.version, "1.0.0")
+        precondition(fm.fileExists(atPath: result.pluginPath) && fm.fileExists(atPath: result.zipPath))
+        let pluginHooks = host == .doubao ? host.hooksRelativePath : "hooks/hooks.json"
+        precondition(fm.fileExists(atPath: result.pluginPath + "/" + pluginHooks))
+        precondition(result.preview.contains(host.events.first!) && result.preview.contains(host.expectedHookCommand))
+        precondition(result.steps.contains("不算接入完成") || result.steps.contains("不代表"))
+        let zipData = try Data(contentsOf: URL(fileURLWithPath: result.zipPath))
+        precondition(!result.zipPath.isEmpty && !zipData.isEmpty)
+        let exported = try PluginIntegration.plan(root: root, resources: resources, appURL: appURL, host: host)
+        if case .existing(_, let matches) = exported.state { check(matches, true) } else { fatalError("\(host) should be exported") }
+        precondition(exported.stateDescription.contains("不代表已接入"))
+        // Modify the export, re-export and verify the old export is backed up, not overwritten.
+        let exportRootDir = result.marketplacePath ?? result.pluginPath
+        let readme = exportRootDir + "/" + host.readmeRelativePath
+        let tampered = Data("tampered-\(host.rawValue)".utf8)
+        try tampered.write(to: URL(fileURLWithPath: readme))
+        let dirty = try PluginIntegration.plan(root: root, resources: resources, appURL: appURL, host: host)
+        if case .existing(_, let matches) = dirty.state { check(matches, false) } else { fatalError("\(host) dirty export not detected") }
+        let second = try PluginIntegration.export(root: root, resources: resources, appURL: appURL, host: host)
+        check(second.backupPaths.count, 2)
+        let backupDir = second.backupPaths.first { !$0.hasSuffix(".zip.bak-agent-island") }!
+        check(try Data(contentsOf: URL(fileURLWithPath: backupDir + "/" + host.readmeRelativePath)), tampered)
+        check(try Data(contentsOf: URL(fileURLWithPath: readme)) != tampered, true)
+        check(PluginIntegration.hasExport(root: root, host: host), true)
+        check(reg.hasAnyConnection(), true)
+        let removed = try PluginIntegration.removeExport(root: root, host: host)
+        check(removed.count, 2)
+        precondition(fm.fileExists(atPath: backupDir))
+        check(PluginIntegration.hasExport(root: root, host: host), false)
+        let afterRemove = try PluginIntegration.plan(root: root, resources: resources, appURL: appURL, host: host)
+        if case .fresh = afterRemove.state {} else { fatalError("\(host) export not removed") }
+    }
+    // The plugin scripts depend on the native probe; exporting keeps it required, and
+    // the export path rejects a symlinked state directory before any read/write/delete.
+    let probe = Probe(root: root)
+    check(try probe.ensure(app: appURL), true)
+    if case .ready = probe.inspect(app: appURL) {} else { fatalError("probe not ready") }
+    _ = try PluginIntegration.export(root: root, resources: resources, appURL: appURL, host: .doubao)
+    check(reg.hasAnyConnection(), true)
+    _ = try PluginIntegration.removeExport(root: root, host: .doubao)
+    check(reg.hasAnyConnection(), false)
+    let linkedRoot = root + "/linked-state-root"
+    let external = root + "/linked-state-external"
+    try fm.createDirectory(atPath: linkedRoot, withIntermediateDirectories: true)
+    try fm.createDirectory(atPath: external + "/export/doubao/doubao-agent-island", withIntermediateDirectories: true)
+    let sentinel = external + "/export/doubao/doubao-agent-island/README.md"
+    try Data("sentinel".utf8).write(to: URL(fileURLWithPath: sentinel))
+    try fm.createSymbolicLink(atPath: linkedRoot + "/.notch-island", withDestinationPath: external)
+    do { _ = try PluginIntegration.removeExport(root: linkedRoot, host: .doubao); fatalError("symlinked state dir removed") } catch {}
+    check(try Data(contentsOf: URL(fileURLWithPath: sentinel)), Data("sentinel".utf8))
+    check(PluginIntegration.hasExport(root: linkedRoot, host: .doubao), false)
+    do { _ = try PluginIntegration.plan(root: linkedRoot, resources: resources, appURL: appURL, host: .doubao); fatalError("symlinked state dir accepted") } catch {}
+    // Damaged bundled plugin is rejected before any export/backup.
+    let broken = root + "/Applications/Broken Island.app"
+    try fm.copyItem(atPath: app, toPath: broken)
+    try fm.removeItem(atPath: broken + "/Contents/Resources/integrations/doubao-agent-island/com.doubao/hooks/hooks.json")
+    do { _ = try PluginIntegration.validateBundled(resources: URL(fileURLWithPath: broken + "/Contents/Resources"), host: .doubao); fatalError("damaged plugin accepted") } catch {}
+    // Non-stable app location is rejected.
+    let unstable = root + "/Downloads/Agent Island.app"
+    try fm.createDirectory(atPath: root + "/Downloads", withIntermediateDirectories: true)
+    try fm.copyItem(atPath: app, toPath: unstable)
+    do { _ = try PluginIntegration.stableBundled(root: root, resources: URL(fileURLWithPath: unstable + "/Contents/Resources"), appURL: URL(fileURLWithPath: unstable), host: .doubao); fatalError("unstable app accepted") } catch {}
+    // A tampered hook command is rejected.
+    let tamperedResources = root + "/Tampered/Contents/Resources"
+    try fm.createDirectory(atPath: root + "/Tampered", withIntermediateDirectories: true)
+    try fm.copyItem(atPath: app + "/Contents", toPath: root + "/Tampered/Contents")
+    let hooksPath = tamperedResources + "/integrations/workbuddy-agent-island/plugins/agent-island/hooks/hooks.json"
+    let tamperedHooks = try String(contentsOfFile: hooksPath, encoding: .utf8).replacingOccurrences(of: "${CODEBUDDY_PLUGIN_ROOT}", with: "${PLUGIN_ROOT}")
+    try Data(tamperedHooks.utf8).write(to: URL(fileURLWithPath: hooksPath))
+    do { _ = try PluginIntegration.validateBundled(resources: URL(fileURLWithPath: tamperedResources), host: .workbuddy); fatalError("tampered hook accepted") } catch {}
+}
+try testPluginIntegrations()
 print("Store tests passed")

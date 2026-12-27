@@ -1,0 +1,49 @@
+{
+  "description": "Agent Island passive status hooks. No prompt, tool input/output or assistant reply content is forwarded; stdout stays empty.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$PLUGIN_ROOT/com.doubao/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$PLUGIN_ROOT/com.doubao/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$PLUGIN_ROOT/com.doubao/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$PLUGIN_ROOT/com.doubao/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,115 @@
+{
+  "description": "Agent Island passive status hooks. No prompt, tool input/output, transcript or assistant reply content is forwarded; stdout stays empty.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEBUDDY_PLUGIN_ROOT}/hooks/agent-island.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

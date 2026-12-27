@@ -1,0 +1,16 @@
+{
+  "name": "agent-island-local",
+  "owner": {
+    "name": "Agent Island"
+  },
+  "description": "Local marketplace containing the Agent Island passive status plugin.",
+  "plugins": [
+    {
+      "name": "agent-island",
+      "source": "./plugins/agent-island",
+      "description": "Agent Island passive status hooks for WorkBuddy.",
+      "version": "1.0.0",
+      "license": "MIT"
+    }
+  ]
+}

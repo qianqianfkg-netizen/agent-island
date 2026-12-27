@@ -36,15 +36,32 @@ struct Probe {
         [Registry.canonicalPath(root + "/Applications"), Registry.canonicalPath("/Applications")].compactMap { $0 }
     }
 
-    func locationProblem(_ app: URL) -> String? {
+    func installIssue(app: URL) -> InstallLocationIssue? {
         let raw = app.standardizedFileURL.path
         let path = resolved(app)
         let parent = (path as NSString).deletingLastPathComponent
         if stableParents().contains(parent) { return nil }
         if raw.contains("/AppTranslocation/") || path.contains("/AppTranslocation/") {
-            return "检测到 Agent Island 正从系统临时隔离位置（App Translocation）运行，未创建或修改探针。请退出应用，将 Agent Island.app 拖到“应用程序”文件夹（/Applications）或 ~/Applications，再从那里重新打开并接入。"
+            return .translocated
         }
-        return "Agent Island 当前位于 \(raw)，不是稳定应用目录。请退出应用，将 Agent Island.app 拖到“应用程序”文件夹（/Applications）或 ~/Applications 后重新打开，再接入 Agent；不会从临时或解压目录创建指向临时应用的探针。"
+        return .unstable(raw)
+    }
+
+    func locationProblem(_ app: URL) -> String? {
+        guard let issue = installIssue(app: app) else { return nil }
+        switch issue {
+        case .translocated:
+            return "检测到 Agent Island 正从系统临时隔离位置（App Translocation）运行，未创建或修改探针。这是安装位置问题，不是安全拦截。请退出应用，将 Agent Island.app 拖到“应用程序”文件夹（/Applications）或 ~/Applications，再从那里重新打开并接入。"
+        case .unstable(let raw):
+            return "Agent Island 当前位于 \(raw)，不是稳定应用目录。请退出应用，将 Agent Island.app 拖到“应用程序”文件夹（/Applications）或 ~/Applications 后重新打开，再接入 Agent；不会从临时或解压目录创建指向临时应用的探针。"
+        }
+    }
+
+    // Only GUI normal launches from an app bundle need the first-run guidance;
+    // CLI commands, tests and raw development binaries keep their existing flow.
+    func launchGuidance(app: URL, isBundle: Bool, isTest: Bool) -> InstallGuidance? {
+        guard isBundle, !isTest, let issue = installIssue(app: app) else { return nil }
+        return InstallGuide.guidance(for: issue)
     }
 
     func bundleProblem(_ app: URL) -> String? {
@@ -110,8 +127,12 @@ struct Probe {
                 if target.contains("/AppTranslocation/") || target.hasPrefix("/tmp/") || target.hasPrefix("/private/tmp/") {
                     return .damaged("现有探针链接指向临时或已失效的应用，未自动覆盖：\(linkPath) → \(target)。请退出应用，将 Agent Island.app 移到“应用程序”文件夹后重新打开；如仍提示，请先备份并移走该链接再重试。")
                 }
-                if target.hasPrefix("/"), locationProblem(URL(fileURLWithPath: targetApp)) == nil {
+                let targetURL = URL(fileURLWithPath: targetApp)
+                if target.hasPrefix("/"), locationProblem(targetURL) == nil {
                     return .damaged("现有探针链接已损坏或指向不可用的应用，未自动覆盖：\(linkPath) → \(target)。请先备份并移走该链接，或从“应用程序”中的 Agent Island 重新接入。")
+                }
+                if target.hasPrefix("/"), bundleProblem(targetURL) == nil {
+                    return .damaged("现有探针链接指向非稳定位置的应用，未自动覆盖：\(linkPath) → \(target)。请退出应用，将 Agent Island.app 移到“应用程序”文件夹后重新打开；如仍提示，请先备份并移走该链接再重试。")
                 }
             }
             return .conflict("检测到同名链接指向未知位置，未覆盖：\(linkPath) → \(target)。请先自行备份并移走该链接后重试。")

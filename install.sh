@@ -34,7 +34,7 @@ remove_app() {
     rm -rf -- "${1:?}"
 }
 validate() {
-    case "$1" in antigravity|claude|codex|cursor|gemini|copilot|opencode|pi|dsh) :;; *) fail "Unknown agent: $1";; esac
+    case "$1" in antigravity|claude|codex|cursor|gemini|copilot|opencode|pi|dsh|doubao|workbuddy) :;; *) fail "Unknown agent: $1";; esac
 }
 run_agents() {
     mode=$1; shift
@@ -84,9 +84,12 @@ build() {
     cp "$bin/NotchIsland" "$out/Contents/MacOS/"
     cp "$bin/notch-island-hook" "$out/Contents/Helpers/"
     cp Info.plist "$out/Contents/"
+    [ -f Resources/AppIcon.icns ] || fail 'Missing Resources/AppIcon.icns'
+    cp Resources/AppIcon.icns "$out/Contents/Resources/AppIcon.icns"
     cp LICENSE "$out/Contents/Resources/"
     cp docs/installation.md "$out/Contents/Resources/installation.md"
-    cp -R integrations/dsh-agent-island integrations/opencode integrations/pi "$out/Contents/Resources/integrations/"
+    cp docs/installation.html "$out/Contents/Resources/installation.html"
+    cp -R integrations/dsh-agent-island integrations/opencode integrations/pi integrations/doubao-agent-island integrations/workbuddy-agent-island "$out/Contents/Resources/integrations/"
     touch "$out/Contents/Resources/agent-island.install"
     chmod -R u+rwX,go+rX "$out"
     codesign --force --sign - "$out/Contents/Helpers/notch-island-hook"
@@ -188,6 +191,10 @@ case "$mode" in
         for agent in antigravity claude codex cursor gemini copilot opencode pi; do
             if [ -f "$base/install/$agent.json" ]; then "$cli" --disconnect "$agent"; fi
         done
+        for agent in doubao workbuddy; do
+            "$cli" --disconnect "$agent" >/dev/null 2>&1 || :
+        done
+        rmdir "$base/export" 2>/dev/null || :
         if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then unlink "$link"; fi
         remove_app "$app"
         rmdir "$base/install" "$base/bin" "$base/run" "$base" 2>/dev/null || :

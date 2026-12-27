@@ -11,21 +11,7 @@ extension Agent {
         case .dsh: AnyShapeStyle(Color(red: 0.34, green: 0.55, blue: 1))
         case .claude: AnyShapeStyle(Color(red: 0.92, green: 0.53, blue: 0.38))
         case .gemini: AnyShapeStyle(LinearGradient(colors: [.pink, .purple, .blue, .cyan], startPoint: .topTrailing, endPoint: .bottomLeading))
-        case .codex, .cursor, .copilot, .opencode, .pi: AnyShapeStyle(Color.white.opacity(0.94))
-        }
-    }
-
-    var name: String {
-        switch self {
-        case .dsh: "DeepSeek Harness"
-        case .antigravity: "Antigravity"
-        case .claude: "Claude Code"
-        case .codex: "Codex"
-        case .gemini: "Gemini CLI"
-        case .cursor: "Cursor"
-        case .copilot: "GitHub Copilot CLI"
-        case .opencode: "OpenCode"
-        case .pi: "Pi"
+        case .codex, .cursor, .copilot, .opencode, .pi, .doubao, .workbuddy: AnyShapeStyle(Color.white.opacity(0.94))
         }
     }
 }

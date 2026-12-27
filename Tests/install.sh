@@ -17,10 +17,80 @@ cp "$HOME/.claude/settings.json.bak-agent-island" "$HOME/claude.backup.sentinel"
 test -x "$HOME/.notch-island/bin/notch-island-hook"
 test -f "$HOME/.config/opencode/plugins/agent-island.js"
 test -f "$HOME/.pi/agent/extensions/agent-island.js"
+test -f "$HOME/Applications/Agent Island.app/Contents/Resources/installation.html"
 test ! -e "$HOME/.codex/hooks.json"
 cmp "$HOME/.claude/settings.json.bak-agent-island" "$HOME/claude.backup.sentinel"
 ./install.sh install
 test -x "$HOME/.notch-island/bin/notch-island-hook"
+# DSH helper from the installed app backs up config and locates the bundled plugin,
+# but reports skipped/pending instead of false install success.
+mkdir -p "$HOME/.dsh/profiles/desktop"
+printf '%s\n' '{"dependencies":{}}' > "$HOME/.dsh/profiles/desktop/package.json"
+cp "$HOME/.dsh/profiles/desktop/package.json" "$HOME/dsh.orig"
+./install.sh connect dsh > "$HOME/dsh.out" 2> "$HOME/dsh.err"
+grep -q '跳过' "$HOME/dsh.out"
+grep -q '跳过：.*dsh' "$HOME/dsh.out"
+grep -q "$HOME/Applications/Agent Island.app/Contents/Resources/integrations/dsh-agent-island" "$HOME/dsh.out"
+grep -q '本地目录' "$HOME/dsh.out"
+if grep -q '接入成功' "$HOME/dsh.out"; then
+    echo 'DSH connect must not claim connection success' >&2; exit 1
+fi
+cmp "$HOME/.dsh/profiles/desktop/package.json" "$HOME/dsh.orig"
+cmp "$HOME/.dsh/profiles/desktop/package.json.bak-agent-island" "$HOME/dsh.orig"
+rm -rf "$HOME/.dsh"
+# Plugin-based hosts: no host app -> fail without export; fake app -> prepare export,
+# backup old export, never claim connection success; disconnect cleans owned export.
+if ./install.sh connect doubao > "$HOME/doubao-none.out" 2> "$HOME/doubao-none.err"; then
+    echo 'doubao connect should fail without host app' >&2; exit 1
+fi
+grep -q '未检测到' "$HOME/doubao-none.err"
+grep -q '未导出或修改任何配置' "$HOME/doubao-none.err"
+test ! -e "$HOME/.notch-island/export/doubao"
+mkdir -p "$HOME/Applications/DoubaoWork.app/Contents" "$HOME/Applications/WorkBuddy.app/Contents"
+printf '<plist><dict/></plist>\n' > "$HOME/Applications/DoubaoWork.app/Contents/Info.plist"
+printf '<plist><dict/></plist>\n' > "$HOME/Applications/WorkBuddy.app/Contents/Info.plist"
+test -f "$HOME/Applications/Agent Island.app/Contents/Resources/integrations/doubao-agent-island/plugin.json"
+test -f "$HOME/Applications/Agent Island.app/Contents/Resources/integrations/workbuddy-agent-island/.codebuddy-plugin/marketplace.json"
+./install.sh connect doubao > "$HOME/doubao.out" 2> "$HOME/doubao.err"
+grep -q '跳过' "$HOME/doubao.out"
+grep -q '不代表安装完成' "$HOME/doubao.out"
+grep -q '配置预览' "$HOME/doubao.out"
+grep -q 'UserPromptSubmit' "$HOME/doubao.out"
+grep -q 'doubao-agent-island.zip' "$HOME/doubao.out"
+if grep -q '接入成功' "$HOME/doubao.out"; then echo 'doubao connect must not claim success' >&2; exit 1; fi
+test -f "$HOME/.notch-island/export/doubao/doubao-agent-island/plugin.json"
+test -f "$HOME/.notch-island/export/doubao/doubao-agent-island/com.doubao/hooks/hooks.json"
+test -f "$HOME/.notch-island/export/doubao/doubao-agent-island.zip"
+printf 'tampered-doubao\n' > "$HOME/.notch-island/export/doubao/doubao-agent-island/README.md"
+./install.sh connect doubao > "$HOME/doubao2.out" 2> "$HOME/doubao2.err"
+grep -q '已备份旧导出包' "$HOME/doubao2.out"
+test -f "$HOME/.notch-island/export/doubao/doubao-agent-island.bak-agent-island/README.md"
+cmp "$HOME/.notch-island/export/doubao/doubao-agent-island.bak-agent-island/README.md" - <<'EOF'
+tampered-doubao
+EOF
+./install.sh disconnect doubao > "$HOME/doubao-off.out" 2> "$HOME/doubao-off.err"
+grep -q '跳过自动移除' "$HOME/doubao-off.out"
+test ! -e "$HOME/.notch-island/export/doubao/doubao-agent-island"
+test ! -e "$HOME/.notch-island/export/doubao/doubao-agent-island.zip"
+test -f "$HOME/.notch-island/export/doubao/doubao-agent-island.bak-agent-island/README.md"
+./install.sh connect workbuddy > "$HOME/workbuddy.out" 2> "$HOME/workbuddy.err"
+grep -q '跳过' "$HOME/workbuddy.out"
+grep -q '不代表安装完成' "$HOME/workbuddy.out"
+grep -q '插件市场' "$HOME/workbuddy.out"
+grep -q '/plugin marketplace add' "$HOME/workbuddy.out"
+grep -q 'agent-island@agent-island-local' "$HOME/workbuddy.out"
+if grep -q '接入成功' "$HOME/workbuddy.out"; then echo 'workbuddy connect must not claim success' >&2; exit 1; fi
+test -f "$HOME/.notch-island/export/workbuddy/workbuddy-agent-island/.codebuddy-plugin/marketplace.json"
+test -f "$HOME/.notch-island/export/workbuddy/workbuddy-agent-island/plugins/agent-island/.codebuddy-plugin/plugin.json"
+test -f "$HOME/.notch-island/export/workbuddy/workbuddy-agent-island/plugins/agent-island/hooks/hooks.json"
+test -f "$HOME/.notch-island/export/workbuddy/workbuddy-agent-island.zip"
+./install.sh connect doubao workbuddy > "$HOME/plugins-batch.out" 2> "$HOME/plugins-batch.err"
+grep -q '跳过：.*doubao' "$HOME/plugins-batch.out"
+grep -q '跳过：.*workbuddy' "$HOME/plugins-batch.out"
+./install.sh disconnect workbuddy > "$HOME/workbuddy-off.out" 2> "$HOME/workbuddy-off.err"
+grep -q '跳过自动移除' "$HOME/workbuddy-off.out"
+test ! -e "$HOME/.notch-island/export/workbuddy/workbuddy-agent-island"
+echo 'Doubao Work and WorkBuddy plugin export, backup, batch skip and cleanup passed'
 ./install.sh connect codex cursor gemini copilot > "$HOME/connect.out"
 grep -q '设置 > Hooks' "$HOME/connect.out"
 grep -q '/hooks' "$HOME/connect.out"
@@ -190,4 +260,8 @@ test ! -e "$HOME/Applications/Agent Island.app"
 test ! -e "$HOME/.config/opencode/plugins/agent-island.js"
 test ! -e "$HOME/.pi/agent/extensions/agent-island.js"
 test ! -e "$HOME/.codex/hooks.json"
+test ! -e "$HOME/.notch-island/export/doubao/doubao-agent-island"
+test ! -e "$HOME/.notch-island/export/doubao/doubao-agent-island.zip"
+test ! -e "$HOME/.notch-island/export/workbuddy/workbuddy-agent-island"
+test -f "$HOME/.notch-island/export/doubao/doubao-agent-island.bak-agent-island/README.md"
 echo 'Staged installation, registration, stale Pi upgrade, manual/no-receipt Pi recovery, batch recovery and rollback passed'

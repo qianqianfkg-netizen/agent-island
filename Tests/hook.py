@@ -210,6 +210,81 @@ with socket.socket(socket.AF_UNIX) as server:
     receive(dict(session_id='child-bg',cwd='/tmp/pi',background=True,root_session_id='parent-9',tool='read',tool_input={'path':'/tmp/a/x'}),
             'tool_start','--agent','pi','--event','tool_start',session_id='pi:parent-9',background=None)
     receive_none(dict(session_id='p1',cwd='/tmp/pi',root_session_id='parent-9'),'--agent','pi','--event','done')
+    # Plugin-based hosts: exercise the bundled hook scripts end to end with a temporary
+    # probe link and isolated socket. Only synthetic, redacted payloads are used.
+    import pathlib
+    probe_link = pathlib.Path(os.environ['HOME']) / '.notch-island/bin/notch-island-hook'
+    probe_link.parent.mkdir(parents=True, exist_ok=True)
+    if not probe_link.exists():
+        probe_link.symlink_to(os.path.abspath(sys.argv[1]))
+
+    def run_script(script, payload, env_extra=None):
+        env = os.environ.copy()
+        if env_extra:
+            env.update(env_extra)
+        result = subprocess.run(['sh', script], input=json.dumps(payload).encode(), env=env,
+                                capture_output=True, timeout=3, check=True)
+        assert not result.stdout and not result.stderr, (result.stdout, result.stderr)
+
+    def expect_script(script, payload, expected, env_extra=None, *args, **fields):
+        run_script(script, payload, env_extra)
+        with server.accept()[0] as c:
+            line = c.makefile('rb').read()
+            assert line.endswith(b'\n') and line.count(b'\n') == 1 and b'SECRET' not in line
+            e = json.loads(line)
+            assert e['event'] == expected and e['v'] == 1 and e['pid'] > 1, e
+            for key, value in fields.items(): assert e.get(key) == value, (key, e)
+
+    def expect_script_none(script, payload, env_extra=None):
+        run_script(script, payload, env_extra)
+        with server.accept()[0] as c:
+            assert c.recv(1) == b''
+
+    doubao_script = os.path.join(os.getcwd(), 'integrations/doubao-agent-island/com.doubao/hooks/agent-island.sh')
+    db = dict(session_id='db-1', cwd='/tmp/doubao', hook_event_name='PreToolUse', tool_name='Bash',
+              tool_use_id='d1', tool_input={'command': 'npm test'}, prompt='SECRET prompt',
+              last_assistant_message='SECRET answer', runtime_type='local', model='seed')
+    expect_script(doubao_script, db, 'tool_start', None, session_id='doubao:db-1', agent='doubao',
+                  workspace='/tmp/doubao', tool='Bash', call_id='d1', summary='npm', title=None)
+    expect_script(doubao_script, dict(db, tool_input={'command': 'API_TOKEN=SECRET npm test'}), 'tool_start',
+                  None, session_id='doubao:db-1', tool='Bash', summary=None)
+    expect_script(doubao_script, dict(session_id='db-1', cwd='/tmp/doubao', hook_event_name='UserPromptSubmit',
+                                      prompt='SECRET prompt'), 'working', None, agent='doubao', title=None, summary=None)
+    expect_script(doubao_script, dict(db, hook_event_name='PostToolUse', tool_response={'error': 'SECRET'}),
+                  'tool_end', None, agent='doubao', tool='Bash', call_id='d1', summary='工具执行失败')
+    expect_script(doubao_script, dict(db, hook_event_name='PostToolUse', tool_response={'ok': 'SECRET'}),
+                  'tool_end', None, agent='doubao', summary='npm')
+    expect_script(doubao_script, dict(session_id='db-1', cwd='/tmp/doubao', hook_event_name='Stop',
+                                      last_assistant_message=None), 'done', None, agent='doubao', title=None, summary=None)
+    # Missing probe: the plugin hook stays silent and exits zero.
+    missing_home = os.path.join(os.environ['HOME'], 'plugin-no-probe-home')
+    os.makedirs(missing_home, exist_ok=True)
+    run_script(doubao_script, db, {'HOME': missing_home})
+
+    wb_plugin = os.path.join(os.getcwd(), 'integrations/workbuddy-agent-island/plugins/agent-island')
+    wb_script = os.path.join(wb_plugin, 'hooks/agent-island.sh')
+    wb_env = {'CODEBUDDY_PLUGIN_ROOT': wb_plugin}
+    wb = dict(session_id='wb-1', cwd='/tmp/workbuddy', hook_event_name='PreToolUse', tool_name='Write',
+              tool_use_id='w1', tool_input={'file_path': '/tmp/a/note.txt', 'content': 'SECRET'},
+              prompt='SECRET prompt', tool_response={'content': 'SECRET'},
+              transcript_path='/tmp/SECRET.jsonl', message='SECRET message', last_assistant_message='SECRET')
+    expect_script(wb_script, wb, 'tool_start', wb_env, session_id='workbuddy:wb-1', agent='workbuddy',
+                  workspace='/tmp/workbuddy', tool='Write', call_id='w1', summary='note.txt', title=None)
+    for name, kind in [('SessionStart', 'session_start'), ('UserPromptSubmit', 'working'),
+                       ('PostToolUse', 'tool_end'), ('Stop', 'done'), ('SessionEnd', 'session_end')]:
+        expect_script(wb_script, dict(wb, hook_event_name=name), kind, wb_env, agent='workbuddy', title=None)
+    expect_script(wb_script, dict(wb, hook_event_name='PostToolUseFailure'), 'tool_end', wb_env,
+                  agent='workbuddy', summary='工具执行失败')
+    expect_script(wb_script, dict(wb, hook_event_name='PermissionRequest'), 'pending', wb_env, agent='workbuddy')
+    expect_script(wb_script, dict(wb, hook_event_name='Notification', notification_type='permission_prompt'),
+                  'pending', wb_env, agent='workbuddy')
+    expect_script(wb_script, dict(wb, hook_event_name='StopFailure'), 'error', wb_env, agent='workbuddy')
+    expect_script(wb_script, dict(wb, hook_event_name='Stop', error={'message': 'SECRET'}), 'error', wb_env, agent='workbuddy')
+    expect_script(wb_script, dict(wb, hook_event_name='PostToolUse', is_error=True), 'tool_end', wb_env,
+                  agent='workbuddy', summary='工具执行失败')
+    expect_script_none(wb_script, dict(wb, hook_event_name='Notification', notification_type='idle_prompt'), wb_env)
+    run_script(wb_script, wb, {'HOME': missing_home, 'CODEBUDDY_PLUGIN_ROOT': wb_plugin})
+    print('Doubao Work and WorkBuddy plugin hook scripts passed')
     show('connected', [receive(data,'tool_start') for _ in range(50)])
     payload = json.dumps(dict(data,hookEventName='PostToolUse',error='SECRET',toolCall=dict(name='write_file',args={'content':'SECRET'+'a'*65536}))).encode()
     with open_input() as proc, server.accept()[0] as client:

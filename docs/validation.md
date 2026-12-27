@@ -68,6 +68,8 @@ swift build
 /usr/bin/python3 Tests/measure.py
 ```
 
+直接手动启动 `build/Agent Island.app` 会触发未安装位置引导（非 `/Applications`、`~/Applications`）；隔离脚本用 `ISLAND_TEST=1` 绕过该引导，手动调试也应加 `ISLAND_TEST=1`。
+
 悬停回归需走真实鼠标事件，`Tests/panel.py` 的信号切换会绕过跟踪区。有运行中会话、无通知预览时，将指针移入胶囊中央或下缘，停留 2 秒：应只展开一次。移到会话行应保持展开，移出面板应收起；再快速移入移出，最终应保持收起。
 
 ## 后台 Pi（RPC）隔离回归
@@ -104,3 +106,54 @@ swift build
 - 源码安装兼容：`Tests/install.sh` 原有暂存安装、升级、Pi 旧版/手改/无收据、批量失败恢复与卸载还原继续通过。
 - 命令：`SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 通过（Swift 断言、Hook/DSH/Pi 脚本、`Tests/install.sh`、`Tests/package.sh`、`Tests/measure.py`）。
 - 未实测：真实 Finder 拖拽/替换、Gatekeeper 隔离属性与“仍要打开”流程、开发者签名/公证、真实菜单点击/弹窗、真实桌面 Agent 接入与 Pi 宿主升级；以上均为隔离临时 HOME、独立 Socket 与模拟应用包/事件。
+
+## 发布前安装引导与 DSH 0.4.0-rc.1 兼容隔离回归（2026-12-27）
+
+- 复现（用户截图/报告）：从下载 ZIP 直接启动 `Agent Island.app`，直到在菜单接入 Pi 才弹出“无法接入 Pi：请先处理原生探针，检测到 Agent Island 正从系统临时隔离位置（App Translocation）运行…”，此前没有安装引导，且首次打不开时应用内按钮不可用；DSH 升级到 `dsh-v0.4.0-rc.1` 后，随附 `dsh-agent-island` 的 `engines.dsh: ^0.3.0-rc.1` 被官方 `semver.satisfies(runtimeVersion, range, {includePrerelease:true})` 判为不满足（`0.4.0-rc.1` 不在 `^0.3.0-rc.1` 范围）。
+- 安装位置引导：`Probe.installIssue` 区分 AppTranslocation 与下载/临时等未安装路径；GUI 普通启动（仅 `.app` 包且非 `ISLAND_TEST`/`--measure`）在启动常驻服务与接入前展示引导，可直接打开 `/Applications`、按需打开“隐私与安全性”并退出临时副本；说明 `~/Applications` 备选、从安装位置重开，以及位置错误与安全拦截的区别。CLI、开发二进制与既有测试流程保持原流程；不静默移动、覆盖、提权或绕过 Gatekeeper，保留探针保护与接入确认。菜单在错误位置仍保留“打开应用程序文件夹/打开隐私与安全性”兜底。
+- 包外首次安装指引：新增离线 `docs/installation.html`，随 ZIP 根发布为 `INSTALL.html` 并内置到 `Contents/Resources/installation.html`；含固定系统链接 `x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension`、失败手动路径（系统设置 → 隐私与安全性 → 安全性 → 仍要打开）、位置错误与安全拦截区分，以及 DSH 版本边界说明；无外部网络资源或脚本。`docs/installation.md`/`INSTALL.md` 同步说明。
+- DSH 兼容：核对 `dsh-v0.4.0-rc.1` 官方源码确认 `plugin-compatibility.ts` 使用 `semver.satisfies(..., {includePrerelease:true})`；`session/event(session,event)`、`session/created(session)`、`session/disposed(session)`、`agent/inbox/claimed({agent,message,turn})`、`agent/error({agent,turn,step,error})`、`approval/asked({id,toolName,callId?,reason?})`、`approval/decided({id,outcome})`、`turn/end({turn,reason})`（含 `aborted`/`interrupted`/`forked`/`error`/`max-tokens`/`blocked`/`completed`）、`tool/call`、`tool/result`（`message.isError` 或 `error`）、`sessionTitle.get(session)`、`user-questions/request` 透传与 `ctx.on` 第三参 options 对象（`prepend`）仍兼容；未发现需要改写的运行时代码，插件清单 `engines.dsh` 更新为有界范围 `^0.3.0-rc.1 || ^0.4.0-rc.1`，保留 `0.3.0-rc.1`/`0.3.0-rc.5`，`0.2.2-rc.5` 与 `0.5.0-rc.1` 不通过，`dsh.bundle.patch`/`platforms` 保持有效。
+- 回归覆盖：`Tests/dsh.mjs` 增加清单实际读取与版本边界矩阵（0.2.2-rc.5 拒绝，0.3.0-rc.1/rc.5 与 0.4.0-rc.1/0.4.0 接受，0.5.0-rc.1 拒绝）、`ctx.on` options 对象断言、0.4 事件/审批/提问透传与 `aborted` 回合结束回归；`Tests/main.swift` 增加位置问题分类、启动引导触发条件（仅 GUI 应用包）、隐私链接与手动路径断言；`Tests/package.sh` 校验 ZIP 根与包内实际 `INSTALL.html`/`installation.html` 内容、固定链接、手动路径、无脚本/外链及包内实际 DSH `package.json`；`Tests/install.sh` 校验安装后的 HTML 资源；`package.sh` 校验打包内容与临时签名。
+- 独立审查补强：启动引导弹窗改用 macOS 14 `NSApp.activate()` 并设置浮动层/显式前置；旧探针链接指向 Downloads 等非稳定位置的 Agent Island 副本归为可操作 `.damaged` 提示；打包先写临时 ZIP 再替换，失败不留半成品或旧校验文件；`Tests/package.sh` 比对包内 DSH 源文件/清单，`Tests/dsh.mjs` 补齐 `0.3.0-rc.0`/`0.3.0`/`0.4.0-rc.0` 边界。
+- 命令与限制：`SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 全量通过（Swift 断言、Hook/DSH/Pi、临时 HOME 安装、打包产物校验与性能）。未在真实 DSH 0.4.0-rc.1 宿主中加载插件实测（仅按官方源码接口与模拟事件验证）；未触发真实 GUI/安装/系统设置或修改宿主配置，未实测真实 Finder 拖拽/Gatekeeper 拦截/“仍要打开”流程；真实 DSH 0.4.0-rc.1 的运行时事件顺序、UI 审批和插件管理器安装仍需手工验收。
+
+## ZIP 安装助手、隐私快捷方式与 DSH 插件安装引导隔离回归（2026-12-27）
+
+- 复现需求：上一轮仅在 `INSTALL.html`/应用内位置引导提供隐私与安全性链接，首次被 Gatekeeper 拦截时 App 自身无法启动；DSH 菜单只备份并打开 Finder，缺少稳定路径/完整性校验、复制路径、未安装/已有插件/版本更新处理，`install.sh connect dsh` 的汇总可能把“只备份+定位”显示为成功。
+- ZIP 独立入口：`docs/install-assistant.command` 随 ZIP 根发布为 `安装助手.command`，`docs/open-privacy-security.command`/`docs/open-privacy-security.webloc` 发布为 `打开隐私与安全性.command`/`.webloc`，均固定指向 `x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension` 并附手动路径。安装助手只做普通用户目录 `~/Applications` 复制、签名校验、失败回滚、尝试首次打开与直接调起系统设置，不覆盖非本应用目标、不改安全设置、不自动确认；`.webloc` 作为原生快捷方式，`.command` 作为可靠兜底，不要求先放行未公证安装器。应用内位置引导与菜单仍区分 AppTranslocation/下载目录位置问题与 Gatekeeper 安全拦截，普通稳定启动不强制打开系统设置。
+- DSH 安装/更新引导：新增 `Sources/App/DSHPlugin.swift`。`validateBundled` 用 `lstat`/canonical 路径校验随包目录与 7 个必需文件均为普通非空文件，校验清单 `name/version/engines.dsh/dsh.bundle.patch/platforms` 与 `index.js` 导出并计算 SHA-256 摘要；`stableBundled` 要求当前应用位于稳定 Applications 目录、包内 helper 完整且插件位于当前应用 `Contents/Resources` 内；`plan` 安全读取 `~/.dsh/profiles/desktop/package.json` 区分未安装/待安装/已有插件（可选读取 `node_modules/dsh-agent-island/package.json` 版本判断一致/需要更新/版本未知）；配置非法时在任何备份前拒绝。`Registry.backupDSH` 仅在确认后备份现有 `package.json`/`cordis.patch.yml`/`pnpm-lock.yaml`，不创建 DSH 配置、不覆盖不同内容的已有备份，并返回新建/复用/跳过明细。
+- 界面与 CLI：菜单“管理 Agent → DSH → 安装/更新 DSH 插件…”在确认后弹出结果窗口，直接提供“在 Finder 中显示插件”（`activateFileViewerSelecting` 选中目录）、“复制插件路径”（`NSPasteboard`）、按已核实 bundle id `com.deepseek.dsh` 检测到桌面端时“打开 DSH”，并明确“添加插件 → 本地目录”、更新时先移除/更新再选目录、重启 DSH 的步骤；未安装 DSH 时显示未检测到、不创建配置；已有插件显示版本与更新步骤；所有文案明确“尚未在 DSH 中确认，不代表安装/更新完成”，不编造 DSH URL、不直接改写宿主配置。CLI `--connect/--disconnect dsh` 复用同一计划与备份；未安装/损坏/不稳定路径失败退出，待安装/已有插件输出包含“跳过”避免 `install.sh` 汇总误报“成功”。
+- 回归覆盖：`Tests/main.swift` 新增 `testDSHPlugin` 覆盖完整性摘要、缺失文件、稳定/非稳定应用路径、未安装/待安装/已有版本一致与需更新/仅检测到 DSH 应用、非法配置拒绝且不备份、损坏插件不写备份、已有备份哨兵不被覆盖；`Tests/install.sh` 增加 `./install.sh connect dsh` 汇总为跳过、不出现“接入成功”、备份保留；`Tests/package.sh` 在临时 HOME 解压 ZIP 后校验新根文件与无绕过命令，用 stub `open` 隔离执行 `打开隐私与安全性.command`（成功与失败手动兜底）和 `安装助手.command`（复制到 `~/Applications`、签名、打开设置、拒绝覆盖无关目标），并验证发布包 DSH 路径的稳定路径拒绝、未安装、待安装、已有更新、损坏插件与备份保留；`package.sh` 同步校验新根文件、可执行位、固定链接、手动兜底与禁止绕过项；`docs/installation.md`/`installation.html`/`README.md`/`integrations/dsh-agent-island/README.md` 同步。
+- 命令与证据：`SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 全量通过（Swift 断言、Hook/DSH/Pi、`Tests/install.sh`、`Tests/package.sh`、`Tests/measure.py`）；打包产物 `build/Agent-Island-1.0.0-arm64.zip` 连续两次 SHA-256 一致（本次 `6d44e383…`），发布版 4 秒空闲 CPU 0.069 ms（0.002%），RSS 37.31 MB，phys 16.31 MB。未打开真实 GUI、未触碰真实 `~/Applications`、真实 `~/.dsh`、真实应用或系统安全设置；测试使用临时 HOME、隔离 Socket、stub `open` 与临时副本。
+- 未实测风险与人工复测：① 真实 Finder 双击 `.command`/`.webloc` 是否被 Gatekeeper/终端额外拦截、`open` 调起“隐私与安全性”的时序、AppTranslocation 与 Gatekeeper 提示差异；需在真实桌面手动确认来源可信后点“仍要打开”，并确认正常重启不会强制打开系统设置。② 真实 DSH 桌面插件管理器的本地目录添加/更新/重启重载流程及按钮打开的真实效果未实测；需在非敏感项目按界面步骤确认 DSH 插件生效，并核对未安装/已有插件/版本更新提示。③ 未验证 `安装助手.command` 在真实下载隔离属性下的首次双击行为；若终端受限，可改用 `打开隐私与安全性.command`/`.webloc` 或 `INSTALL.html` 固定链接并按手动路径处理。
+
+
+## 豆包工作与 WorkBuddy 插件式接入（2026-12-27）
+
+### 证据与真实产品边界
+
+- **豆包工作**：官方帮助中心明确独立客户端为 `DoubaoWork.app`（另有豆包内工作入口和飞书入口，本接入不混用豆包聊天客户端、豆包 CLI、飞书或其他同厂产品）。官方 Hooks 文档（2026-12-22，https://open.doubao.com/document/plugin-docs-center/04-hooks/integration-and-development-spec ）与配置示例（https://open.doubao.com/document/plugin-docs-center/04-hooks/configuration-and-examples ）规定：Hooks 仅支持个人插件，不支持 ISV/商店插件；配置文件固定为插件根 `com.doubao/hooks/hooks.json`；事件仅 `UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop`；Handler 类型 `command`，在 PC 本地执行（`runtime_type=cloud` 任务也在本地执行），stdin 为 UTF-8 JSON，通用字段 `session_id/cwd/hook_event_name/model/permission_mode/runtime_type`，工具字段 `tool_name/tool_use_id/tool_input/tool_response/started_at/ended_at`；`Stop` 表示本轮任务即将结束，不表示会话关闭，本期不支持继续运行输出。个人插件通过豆包客户端上传个人 ZIP 或 `dbx upload` 保存到当前账号生效（官方「个人使用」2026-12-23，https://open.doubao.com/document/review-and-publish/personal-use ）。官方未在 Hooks 文档给出最低客户端版本；帮助中心仅对「AI 同事」标注 V2.39.7+，不能当作 Hooks 最低版本。社区只读元信息与卸载/兼容资料显示 macOS 独立客户端为 `DoubaoWork.app`、bundle ID `com.work.pc.doubao`，版本约 2.31–2.42；本机未安装，未做本地实测。
+- **WorkBuddy**：官方更新日志 5.3.5（2026-07-25）写明「WorkBuddy 扩展插件 Hook」（https://www.workbuddy.cn/docs/workbuddy/Changelog ）；WorkBuddy 插件系统将 Hook 列为插件类型（https://www.workbuddy.cn/docs/workbuddy/Plugins ）；官方插件 API 参考（https://www.workbuddy.ai/docs/enterprise/222639535596003328 / https://www.tencentcloud.com/document/product/1316/84469 ）规定插件根 `.codebuddy-plugin/plugin.json`、`hooks/hooks.json`、`${CODEBUDDY_PLUGIN_ROOT}`，可用事件含 `SessionStart/SessionEnd/UserPromptSubmit/PreToolUse/PostToolUse/PostToolUseFailure/PermissionRequest/PermissionDenied/Notification/Stop/StopFailure` 等；本地插件市场清单 `.codebuddy-plugin/marketplace.json` 与本地目录市场由官方插件市场文档支持（https://cloud.tencent.com/document/product/1831/137031 ），WorkBuddy Code CLI 官方 Hooks 文档要求 v1.16.0+（https://cloud.tencent.com/document/product/1831/137030 ）。WorkBuddy 桌面端官方文档说明代码开发模式兼容用户级 `~/.codebuddy/` 配置；桌面端 5.12.3 的官方缺陷记录显示内置插件 hooks 从 `~/.workbuddy/plugins/cache/.../hooks/hooks.json` 加载（Tencent/workbuddy-bench#46）。社区资料对桌面用户级 `settings.json` hooks 路径存在版本冲突（旧版 `~/.workbuddy/settings.json`、5.7+ 国际版 `~/.workbuddy-ai/settings.json`；Tencent/teamai-cli#1273 记录 5.7.6 这些用户级文件未触发），因此本接入**不写入任何 `settings.json`**，只使用官方插件 Hook 与本地插件市场导出，由用户在宿主插件管理中确认。社区只读元信息显示中国版桌面应用为 `WorkBuddy.app`，bundle ID `com.tencent.workbuddy.mac`（5.11+）与旧版 `com.workbuddy.workbuddy`；国际版 WorkBuddy AI（`com.workbuddy.workbuddy-ai`、`~/.workbuddy-ai`）不在本次范围。本机未安装，未做本地实测。
+
+### 实现与能力差异
+
+- 新增 `Agent.doubao` / `Agent.workbuddy`、显示名与通用占位图标、bundle ID 发现/回跳别名、`installed` 基于稳定 `Applications` 中 `DoubaoWork.app`/`WorkBuddy.app` 检测；`connected` 恒为 false，不把导出或账号上传当作已接入。`Registry.change/attach/detach` 拒绝直接写这两类宿主配置，CLI 与菜单走独立插件流程。
+- 新增 `PluginIntegration`：用 `lstat`/canonical 路径校验随包插件与本地插件市场必需文件、JSON 结构、事件集合、Handler 仅 `command` 且命令精确匹配、脚本含 `notch-island-hook --agent <agent>` 且不输出 stdout；计算 SHA-256 摘要；要求稳定 Applications 应用路径且插件位于当前 App 包内；用系统 `ditto` 生成 ZIP 并解包校验每个文件；替换旧导出前将旧目录/旧 ZIP 备份为 `.bak-agent-island`（已有备份不覆盖，失败回滚）；`disconnect` 仅清理自有当前导出并移除空导出目录、保留备份，拒绝符号链接的 `~/.notch-island`/`export` 祖先；不修改宿主配置、不登录账号、不联网、不轮询。菜单与 CLI 导出在用户确认后按需安装原生探针 `~/.notch-island/bin/notch-island-hook`（插件依赖该探针；冲突时不导出，导出失败回滚新建探针）；`hasAnyConnection` 计入仍存在的插件导出，断开最后一个常规 Agent 不会移除插件仍依赖的探针。
+- 菜单「管理 Agent → 豆包工作/WorkBuddy → 准备…插件…」先显示配置预览（插件名/版本、事件、Hook 命令、脚本与隐私边界）和导出路径，确认后仅导出并显示结果窗口（Finder 显示、复制 ZIP/插件路径、按需打开宿主）；未安装宿主时提示但不导出。CLI `--connect` 输出「跳过自动安装（需在宿主插件管理中确认，当前不代表安装完成）」，`--disconnect` 输出「跳过自动移除」，`install.sh` 汇总计入跳过，不误报成功；`uninstall` 清理自有导出包。
+- 豆包工作插件：`integrations/doubao-agent-island/`，`plugin.json` + `com.doubao/hooks/hooks.json` + `com.doubao/hooks/agent-island.sh`。事件映射：`UserPromptSubmit→working`、`PreToolUse→tool_start`、`PostToolUse→tool_end`（`tool_response`/`isError` 等错误标记时摘要「工具执行失败」）、`Stop→done`。能力差异：无 `session_start/session_end`、无审批/等待事件、无独立错误事件（`Stop` 不按失败猜测）；`prompt`、`tool_input` 正文、`tool_response` 正文、`last_assistant_message` 均不进入事件；探针仅传会话 ID、`cwd`、工具名/调用 ID 与安全摘要（文件名/已知可执行名）。
+- WorkBuddy 插件：`integrations/workbuddy-agent-island/` 为本地插件市场（`.codebuddy-plugin/marketplace.json` + `plugins/agent-island/...`），插件内含 `.codebuddy-plugin/plugin.json`、`hooks/hooks.json`、`hooks/agent-island.sh`。事件映射：`SessionStart→session_start`、`SessionEnd→session_end`、`UserPromptSubmit→working`、`PreToolUse→tool_start`、`PostToolUse→tool_end`、`PostToolUseFailure→tool_end`+「工具执行失败」、`PermissionRequest→pending`、`Notification(permission_prompt/elicitation_dialog)→pending`（其他通知类型忽略）、`Stop→done`、`StopFailure→error`。`prompt`、`tool_input` 正文、`tool_response` 正文、`transcript_path`、`message`、`last_assistant_message` 均不进入事件；不返回放行/阻断决策。
+
+### 隔离验证
+
+- 临时 HOME、隔离 Unix Socket、脱敏合成事件；未安装或运行真实豆包工作/WorkBuddy，未读写真实 `~/.notch-island/`、宿主配置、账号或对话。
+- Swift 断言：`PluginHost` 两款插件的必需文件/清单/事件/命令/脚本完整性摘要；缺失文件、篡改 Hook 命令、非稳定应用路径、损坏随包插件均拒绝且不产生导出/备份；宿主未安装时拒绝导出且不创建目录；模拟 `DoubaoWork.app`/`WorkBuddy.app` 后 `plan` 从 `fresh` 到 `existing`、再次导出检测旧导出被修改并生成 `.bak-agent-island` 备份、备份内容逐字节保留、`removeExport` 仅清理当前导出并保留备份；`Registry.connected` 恒 false、`change/attach` 拒绝直接写宿主配置；`Registry.installed` 识别模拟应用；新图标与 Agent 名称通过。
+- `Tests/hook.py`：通过真实随包插件脚本调用原生探针，验证豆包工作 4 个事件与 WorkBuddy 10 个事件映射、工具失败/审批/错误/会话结束、`SECRET` 提示词/工具参数/工具结果/回复/转录字段均不出现在发送行、探针缺失时脚本静默退出 0；原有 9 类 Agent 兼容断言继续通过。
+- `Tests/install.sh`：临时 HOME 中 `connect doubao/workbuddy` 在未装宿主时失败且不导出；模拟宿主后导出目录/ZIP、输出含「跳过」与「不代表安装完成」且无「接入成功」、批量汇总计入跳过、二次导出备份、`disconnect` 清理当前导出并保留备份。
+- `Tests/package.sh`：发布 ZIP 内含两款集成且与源码逐字节一致；解压后独立 App 在临时 HOME 完成未安装失败、模拟宿主导出、ZIP 解包校验根 `plugin.json`/`marketplace.json`/hooks/脚本 `--agent` 标记、二次导出备份、`disconnect` 清理与备份保留、损坏随包插件/非稳定路径拒绝且不导出。
+- 全量 `SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 通过；发布版 4 秒空闲 CPU 0.136 ms（0.003%），RSS 38.95 MB，phys 16.50 MB。
+
+### 未验证项与待确认问题
+
+1. 本机未安装真实豆包工作桌面端：未验证个人插件 ZIP 上传入口（官方帮助「插件·技能·伙伴 → 插件 → 添加」与社区「市场/管理 → 添加 → 上传插件」的界面差异）、Hooks 最低客户端版本、账号同步后本地 Hook 命令的实际执行与真实事件顺序；需在非敏感工程按导出结果步骤上传 ZIP 并观察。
+2. 本机未安装真实 WorkBuddy 桌面端：未验证 5.3.5+ 桌面端插件页是否接受本地插件市场目录、桌面端与内置 `codebuddy` CLI 的插件根是否一致、普通工作模式与代码开发模式的 Hook 加载差异、`PermissionRequest`/`Notification` 真实审批触发；需在非敏感工程用本地市场安装 `agent-island` 并核对。
+3. 未验证 Windows 下插件命令（当前脚本以 `sh` 调用，仅 macOS 优先；未声明 `commandWindows`）、真实菜单点击/结果窗口按钮、真实 Finder 显示与宿主打开动作。

@@ -1,10 +1,60 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import net from 'node:net'
 import { once } from 'node:events'
 import { setImmediate as tick } from 'node:timers/promises'
 import { apply } from '../integrations/dsh-agent-island/index.js'
 
-const handlers = new Map(), records = []
+// DSH evaluates engines.dsh with semver.satisfies(runtime, range, {includePrerelease:true}).
+// Keep a small local evaluator so the compatibility boundary is tested without dependencies.
+const manifest = JSON.parse(fs.readFileSync(new URL('../integrations/dsh-agent-island/package.json', import.meta.url), 'utf8'))
+function parseVersion(text) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(text)
+  assert(match, `bad version ${text}`)
+  return { parts: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] ? match[4].split('.') : [] }
+}
+function comparePrerelease(a, b) {
+  if (!a.length && !b.length) return 0
+  if (!a.length) return 1
+  if (!b.length) return -1
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (a[i] === undefined) return -1
+    if (b[i] === undefined) return 1
+    const an = /^\d+$/.test(a[i]), bn = /^\d+$/.test(b[i])
+    if (an && bn) { const diff = Number(a[i]) - Number(b[i]); if (diff) return Math.sign(diff) }
+    else if (an !== bn) return an ? -1 : 1
+    else if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1
+  }
+  return 0
+}
+function compareVersion(a, b) {
+  for (let i = 0; i < 3; i++) if (a.parts[i] !== b.parts[i]) return a.parts[i] < b.parts[i] ? -1 : 1
+  return comparePrerelease(a.pre, b.pre)
+}
+function satisfies(version, range, { includePrerelease = false } = {}) {
+  const candidate = parseVersion(version)
+  return range.split('||').some(part => {
+    const match = /^\s*\^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?\s*$/.exec(part)
+    assert(match, `unsupported range ${range}`)
+    const lower = parseVersion(`${match[1]}.${match[2]}.${match[3]}${match[4] ? '-' + match[4] : ''}`)
+    const upper = { parts: [Number(match[1]), Number(match[2]) + (Number(match[1]) === 0 ? 1 : 0), 0], pre: ['0'] }
+    if (compareVersion(candidate, lower) < 0 || compareVersion(candidate, upper) >= 0) return false
+    if (!includePrerelease && candidate.pre.length && !lower.pre.length) return false
+    return true
+  })
+}
+const range = manifest.engines?.dsh
+assert.equal(range, '^0.3.0-rc.1 || ^0.4.0-rc.1')
+for (const [version, expected] of [
+  ['0.2.2-rc.5', false], ['0.3.0-rc.0', false], ['0.3.0-rc.1', true], ['0.3.0-rc.5', true], ['0.3.0', true],
+  ['0.4.0-rc.0', false], ['0.4.0-rc.1', true], ['0.4.0', true], ['0.5.0-rc.1', false],
+]) {
+  assert.equal(satisfies(version, range, { includePrerelease: true }), expected, version)
+}
+assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml')
+assert(manifest.dsh?.bundle?.platforms?.includes('darwin'))
+
+const handlers = new Map(), optionsSeen = new Map(), records = []
 const path = process.env.NOTCH_ISLAND_SOCKET
 assert(path?.includes('/island-check.') && path.endsWith('.sock'))
 process.env.DSH_PROFILE = 'desktop'
@@ -36,7 +86,11 @@ async function through(id) {
 server.listen(path)
 await once(server, 'listening')
 const ctx = {
-  on(name, fn) { handlers.set(name, fn); return () => handlers.delete(name) },
+  on(name, fn, options) {
+    handlers.set(name, fn)
+    optionsSeen.set(name, options)
+    return () => { handlers.delete(name); optionsSeen.delete(name) }
+  },
   get(name) {
     if (name === 'sessionTitle') return {
       get(s) {
@@ -47,6 +101,9 @@ const ctx = {
   }
 }
 const dispose = apply(ctx)
+assert.equal(typeof optionsSeen.get('session/event'), 'object')
+assert.equal(optionsSeen.get('user-questions/request')?.prepend, true)
+assert(!handlers.has('approval/request'))
 const session = {header:{id:'abc',cwd:'/tmp/foo'}}
 const emit = (type, data) => handlers.get('session/event')(session, {type, data})
 const created = (id, cwd) => handlers.get('session/created')({header:{id,cwd}})
@@ -184,6 +241,33 @@ assert.equal(latest('abc').event, 'tool_start')
 complete()
 await flush()
 assert.equal(latest('abc').event, 'done')
+// DSH 0.4 payload regression: inbox claim, tool error shape, approval audit pair,
+// user-question pass-through, and aborted turn/end -> session_end.
+const v4 = {header:{id:'v4', cwd:'/tmp/v4'}}
+handlers.get('session/created')(v4)
+const v4Emit = (type, data) => handlers.get('session/event')(v4, {type, data})
+handlers.get('agent/inbox/claimed')({agent:{session:v4}, message:{id:'m1'}, turn:1})
+v4Emit('tool/call', {turn:1, step:1, callId:'c1', name:'bash', arguments:'SECRET'})
+v4Emit('tool/result', {turn:1, step:1, message:{toolCallId:'c1', isError:true}, error:{name:'ToolError', code:'E', reason:'SECRET'}})
+v4Emit('approval/asked', {id:'a4', toolName:'edit', callId:'c1', reason:'SECRET'})
+await tick()
+v4Emit('approval/decided', {id:'a4', outcome:'allowed-once'})
+await flush()
+assert.deepEqual(records.filter(e => e.session_id === 'dsh:v4').map(e => e.event),
+  ['session_start','working','tool_start','tool_end','pending','working'])
+const v4question = new Promise(resolve => { answer = resolve })
+const v4request = {agent:{session:v4}, questions:[{id:'q4', question:'SECRET', detail:'SECRET', options:[{label:'Yes'},{label:'No'}], intent:{kind:'approval', approve:'Yes', reject:'No'}}], wait:{callId:'c1'}}
+assert.equal(handlers.get('user-questions/request')(v4request, () => v4question), v4question)
+await tick()
+await flush()
+assert.equal(latest('v4').event, 'pending')
+assert.equal(latest('v4').summary, '等待审批')
+answer({answers:[{id:'q4', selected:['Yes']}]})
+await v4question
+v4Emit('turn/end', {turn:1, reason:{kind:'aborted', reason:{kind:'user'}}})
+await flush()
+assert.equal(latest('v4').event, 'session_end')
+assert(!JSON.stringify(records).includes('SECRET'))
 dispose()
 process.env.__CFBundleIdentifier = 'com.deepseek.dsh'
 const stop = apply(ctx)

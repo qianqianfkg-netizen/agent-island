@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>NotchIsland</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIdentifier</key><string>local.agent-island</string>
   <key>CFBundleName</key><string>Agent Island</string>
   <key>CFBundlePackageType</key><string>APPL</string>

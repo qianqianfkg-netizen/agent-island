@@ -7,6 +7,9 @@ extension Agent {
         switch self {
         case .antigravity: ["com.google.antigravity", "com.google.antigravity-ide"]
         case .dsh: ["com.deepseek.dsh"]
+        // Community-observed macOS bundle IDs (not verified against a locally installed app).
+        case .doubao: ["com.work.pc.doubao"]
+        case .workbuddy: ["com.tencent.workbuddy.mac", "com.workbuddy.workbuddy"]
         case .cursor: ["com.todesktop.230313mzl4w4u92"]
         case .codex: ["com.openai.codex"]
         case .claude: ["com.anthropic.claudefordesktop"]
@@ -60,10 +63,12 @@ struct Registry {
         case .copilot: path = ".copilot/hooks/agent-island.json"
         case .opencode: path = ".config/opencode/plugins/agent-island.js"
         case .pi: path = ".pi/agent/extensions/agent-island.js"
+        case .doubao, .workbuddy: path = ".notch-island/export/" + a.rawValue
         }
         return URL(fileURLWithPath: root + "/" + path)
     }
     func installed(_ a: Agent) -> Bool {
+        if let host = PluginHost(agent: a) { return PluginIntegration.hostInstalled(root: root, host: host) }
         let bins = ["/opt/homebrew/bin", "/usr/local/bin", root + "/.local/bin", root + "/.bun/bin", root + "/.opencode/bin", root + "/.pi/agent/bin"]
         if bins.contains(where: { fm.isExecutableFile(atPath: $0 + "/" + a.cli) }) { return true }
         let dir = config(a).deletingLastPathComponent()
@@ -72,6 +77,9 @@ struct Registry {
         return fm.fileExists(atPath: (a == .copilot || a == .opencode || a == .pi ? dir.deletingLastPathComponent() : dir).path)
     }
     func connected(_ a: Agent) -> Bool {
+        // Plugin-based hosts are installed and enabled inside the host; the app only
+        // prepares an export and never claims the host accepted it.
+        if PluginHost(agent: a) != nil { return false }
         guard let bytes = try? read(config(a)) else { return false }
         if a == .opencode || a == .pi { return bytes == (try? pluginBytes(a)) }
         guard let json = try? JSONSerialization.jsonObject(with: bytes) as? JSON else { return false }
@@ -202,22 +210,53 @@ struct Registry {
         guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_size < 16_777_216 else { throw SetupError("拒绝覆盖链接、非本人文件或超大配置：" + file.path) }
         return try Data(contentsOf: file)
     }
-    private func backup(_ file: URL, _ bytes: Data) throws -> URL {
+    private func backupDetailed(_ file: URL, _ bytes: Data) throws -> (url: URL, created: Bool) {
         var dest = URL(fileURLWithPath: file.path + suffix)
         if let old = try read(dest) {
-            if old == bytes { return dest }
+            if old == bytes { return (dest, false) }
             dest = URL(fileURLWithPath: file.path + "." + UUID().uuidString + suffix)
         }
         try bytes.write(to: dest, options: .withoutOverwriting)
         guard chmod(dest.path, 0o600) == 0, try read(dest) == bytes else { throw SetupError("备份校验失败") }
-        return dest
+        return (dest, true)
     }
-    func prepareDSH() throws -> URL {
+    private func backup(_ file: URL, _ bytes: Data) throws -> URL { try backupDetailed(file, bytes).url }
+    func dshDependency() throws -> String? {
+        guard let bytes = try read(config(.dsh)) else { return nil }
+        let object: Any
+        do { object = try JSONSerialization.jsonObject(with: bytes) }
+        catch { throw SetupError("DSH 配置不是 JSON 对象：\(config(.dsh).path)") }
+        guard let json = object as? JSON else {
+            throw SetupError("DSH 配置不是 JSON 对象：\(config(.dsh).path)")
+        }
+        guard let deps = json["dependencies"] as? JSON, let value = deps[plugin] else { return nil }
+        if let text = value as? String { return text }
+        return String(describing: value)
+    }
+    // Backup existing DSH profile files only; never create DSH config and never overwrite a
+    // differing backup. Validate the bundled plugin first so a damaged package fails cleanly.
+    func backupDSH() throws -> DSHBackup {
+        _ = try DSHPlugin.validateBundled(resources: resources)
+        let pluginDir = extensions.appendingPathComponent(plugin)
+        var backupPaths: [String] = []
+        var created: [String] = []
+        var reused: [String] = []
+        var skipped: [String] = []
         for file in ["package.json", "cordis.patch.yml", "pnpm-lock.yaml"] {
             let url = profile.appendingPathComponent(file)
-            if let data = try read(url) { _ = try backup(url, data) }
+            if let data = try read(url) {
+                let result = try backupDetailed(url, data)
+                backupPaths.append(result.url.path)
+                if result.created { created.append(result.url.path) } else { reused.append(result.url.path) }
+            } else {
+                skipped.append(url.path)
+            }
         }
-        return extensions.appendingPathComponent(plugin)
+        return DSHBackup(pluginDirectory: pluginDir, backupPaths: backupPaths,
+                         createdPaths: created, reusedPaths: reused, skippedFiles: skipped)
+    }
+    func prepareDSH() throws -> URL {
+        try backupDSH().pluginDirectory
     }
     private func hash(_ bytes: Data) -> String { Data(SHA256.hash(data: bytes)).base64EncodedString() }
     private func atomicWrite(_ data: Data, to file: URL) throws {
@@ -233,6 +272,7 @@ struct Registry {
 
     // Call only after an explicit CLI action or a confirmed menu action. Never restore over later edits.
     func change(_ a: Agent, remove: Bool) throws {
+        if let host = PluginHost(agent: a) { throw SetupError("请通过 \(host.displayName) 插件管理器操作") }
         guard a != .dsh else { throw SetupError("请通过 DSH 插件管理器操作") }
         let file = config(a), marker = receipt(a)
         let existing = try read(file)
@@ -291,6 +331,7 @@ struct Registry {
     // Menu-confirmed connect/disconnect path. Probe installation happens only after the
     // user confirms; a failed config write rolls back a newly created probe link.
     func attach(_ a: Agent, appURL: URL) throws {
+        if let host = PluginHost(agent: a) { throw SetupError("请通过 \(host.displayName) 插件管理器操作") }
         guard a != .dsh else { throw SetupError("请通过 DSH 插件管理器操作") }
         let probe = Probe(root: root)
         let created = try probe.ensure(app: appURL)
@@ -303,6 +344,7 @@ struct Registry {
 
     @discardableResult
     func detach(_ a: Agent, appURL: URL) throws -> Bool {
+        if let host = PluginHost(agent: a) { throw SetupError("请通过 \(host.displayName) 插件管理器操作") }
         guard a != .dsh else { throw SetupError("请通过 DSH 插件管理器操作") }
         try change(a, remove: true)
         if !hasAnyConnection() { return Probe(root: root).removeIfOwned(app: appURL) }
@@ -310,8 +352,9 @@ struct Registry {
     }
 
     func hasAnyConnection() -> Bool {
-        Agent.allCases.contains { a in
+        if Agent.allCases.contains(where: { a in
             fm.fileExists(atPath: receipt(a).path) || connected(a)
-        }
+        }) { return true }
+        return PluginHost.allCases.contains { PluginIntegration.hasExport(root: root, host: $0) }
     }
 }

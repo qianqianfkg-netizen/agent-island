@@ -35,14 +35,112 @@ if args == ["--stop"] {
     }
     exit(0)
 }
+func runDSH(_ connecting: Bool) -> Never {
+    let appURL = Bundle.main.bundleURL
+    do {
+        let plan = try DSHPlugin.plan(root: setup.root, resources: setup.resources, appURL: appURL)
+        if !connecting {
+            if case .notInstalled = plan.state {
+                print("dsh：跳过（未检测到 DSH，未修改任何配置）。")
+                exit(0)
+            }
+            let backup = try setup.backupDSH()
+            print("dsh：跳过自动移除（未直接改写 DSH 配置，当前不代表已断开）。")
+            print("插件目录：\(plan.pluginPath)")
+            print("配置备份：\(backup.summary)")
+            print("请在 DSH 桌面插件管理器中移除 dsh-agent-island，然后重启 DSH。")
+            exit(0)
+        }
+        switch plan.state {
+        case .notInstalled:
+            fputs("dsh：未检测到 DSH 桌面应用或配置，未备份或修改任何配置，也未安装插件。\n随包插件目录：\(plan.pluginPath)\n恢复：请先安装 DSH 桌面版，再执行 ./install.sh connect dsh，或在 Agent Island 菜单“管理 Agent → DSH → 安装/更新 DSH 插件…”中按提示操作。\n", stderr)
+            exit(1)
+        case .fresh(let version):
+            let backup = try setup.backupDSH()
+            print("dsh：跳过自动安装（需在 DSH 桌面插件管理器中确认，当前不代表安装完成）。")
+            print("随包插件：dsh-agent-island \(version)")
+            print("插件目录：\(plan.pluginPath)")
+            print("配置备份：\(backup.summary)")
+            print(plan.installSteps)
+            print("恢复：如误操作或需移除，在 DSH 插件管理器中移除 dsh-agent-island；应用未直接改写 DSH 配置。")
+            exit(0)
+        case .existing(let spec, let installedVersion):
+            let backup = try setup.backupDSH()
+            print("dsh：跳过自动安装（检测到已有 dsh-agent-island，未自动覆盖或更新；当前不代表安装完成）。")
+            print("状态：\(plan.stateDescription)")
+            print("已有记录：\(spec)；已安装版本：\(installedVersion ?? "未知")；随包版本：\(plan.bundledVersion)")
+            print("插件目录：\(plan.pluginPath)")
+            print("配置备份：\(backup.summary)")
+            print(plan.installSteps)
+            print("恢复：如误操作或需移除，在 DSH 插件管理器中移除 dsh-agent-island；应用未直接改写 DSH 配置。")
+            exit(0)
+        }
+    } catch {
+        let verb = connecting ? "准备" : "检查"
+        fputs("dsh：\(verb)失败：\(error.localizedDescription)\n恢复：未修改 DSH 宿主配置；已生成的备份保留；修正后重试 ./install.sh \(connecting ? "connect" : "disconnect") dsh。\n", stderr)
+        exit(1)
+    }
+}
+
+func runPlugin(_ host: PluginHost, connecting: Bool) -> Never {
+    let appURL = Bundle.main.bundleURL
+    do {
+        if !connecting {
+            let removed = try PluginIntegration.removeExport(root: setup.root, host: host)
+            print("\(host.agent.rawValue)：跳过自动移除（未直接改写宿主配置，当前不代表已断开）。")
+            if removed.isEmpty {
+                print("未发现由 Agent Island 导出的 \(host.displayName) 插件包。")
+            } else {
+                print("已清理导出包：\(removed.joined(separator: "、"))")
+            }
+            if host == .doubao {
+                print("请在豆包工作客户端 插件·技能·伙伴 → 插件 管理中停用/移除 agent-island。")
+            } else {
+                print("请在 WorkBuddy 插件管理中停用/卸载 agent-island，或执行 /plugin uninstall agent-island@agent-island-local。")
+            }
+            exit(0)
+        }
+        let plan = try PluginIntegration.plan(root: setup.root, resources: setup.resources, appURL: appURL, host: host)
+        if case .notInstalled = plan.state {
+            let names = host.appNames.map { $0 + ".app" }.joined(separator: " / ")
+            fputs("\(host.agent.rawValue)：未检测到 \(host.displayName) 桌面应用（\(names)），未导出或修改任何配置。\n随包插件目录：\(plan.integrationPath)\n恢复：请先安装 \(host.displayName) 桌面版，再执行 ./install.sh connect \(host.agent.rawValue)，或在 Agent Island 菜单“管理 Agent → \(host.displayName) → 准备\(host.displayName)插件…”中按提示操作。\n", stderr)
+            exit(1)
+        }
+        let probe = Probe(root: setup.root)
+        let createdProbe = try probe.ensure(app: appURL)
+        let result: PluginExportResult
+        do {
+            result = try PluginIntegration.export(root: setup.root, resources: setup.resources, appURL: appURL, host: host)
+        } catch {
+            if createdProbe { _ = probe.removeIfOwned(app: appURL) }
+            throw error
+        }
+        print("\(host.agent.rawValue)：跳过自动安装（需在 \(host.displayName) 插件管理中确认，当前不代表安装完成）。")
+        if createdProbe { print("原生探针：已安装到 \(probe.link.path)") }
+        print("状态：已导出 agent-island \(result.version)（仍需在 \(host.displayName) 插件管理中确认；不代表已接入）")
+        print("插件目录：\(result.pluginPath)")
+        if let marketplace = result.marketplacePath { print("本地插件市场：\(marketplace)") }
+        print("插件 ZIP：\(result.zipPath)")
+        print("备份：\(result.backupSummary)")
+        print("配置预览：")
+        print(result.preview)
+        print(result.steps)
+        print("恢复：不修改宿主配置；在宿主插件管理中停用/卸载 agent-island；导出包可用 ./install.sh disconnect \(host.agent.rawValue) 清理（已有备份保留）。")
+        exit(0)
+    } catch {
+        let verb = connecting ? "准备" : "检查"
+        fputs("\(host.agent.rawValue)：\(verb)失败：\(error.localizedDescription)\n恢复：未修改宿主配置；已有导出备份保留；修正后重试 ./install.sh \(connecting ? "connect" : "disconnect") \(host.agent.rawValue)。\n", stderr)
+        exit(1)
+    }
+}
+
 if args.first == "--connect" || args.first == "--disconnect" {
     guard args.count == 2, let agent = Agent(rawValue: args[1]) else { exit(64) }
     let connecting = args[0] == "--connect"
+    if agent == .dsh { runDSH(connecting) }
+    if let host = PluginHost(agent: agent) { runPlugin(host, connecting: connecting) }
     do {
-        if agent == .dsh {
-            let path = try setup.prepareDSH()
-            print("DSH 配置已备份。请在桌面插件管理器中" + (connecting ? "添加本地插件：\(path.path)" : "移除 dsh-agent-island"))
-        } else if connecting && setup.connected(agent) {
+        if connecting && setup.connected(agent) {
             print("\(agent.rawValue)：已接入最新版，跳过。")
         } else if !connecting && !FileManager.default.fileExists(atPath: setup.receipt(agent).path) {
             if agent == .pi && setup.piUpgradePending() {
@@ -116,6 +214,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.timeout = Double(prefs.integer(forKey: "minutes")) * 60
         store.backgroundArchive = BackgroundArchive.delay(prefs.integer(forKey: BackgroundArchive.key))
         store.changed = { [weak self] notice in self?.refresh(notice) }
+        let isTest = getenv("ISLAND_TEST") != nil || args == ["--measure"]
+        if let guide = Probe(root: registry.root).launchGuidance(app: Bundle.main.bundleURL,
+                                                                 isBundle: Bundle.main.bundleURL.pathExtension == "app",
+                                                                 isTest: isTest) {
+            presentInstallGuidance(guide)
+            return
+        }
         do { server = try Server { [weak self] in self?.store.apply($0) } }
         catch { NSLog("Agent Island: %@", error.localizedDescription); NSApp.terminate(nil); return }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

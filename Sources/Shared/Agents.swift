@@ -1,7 +1,23 @@
 import Foundation
 
 package enum Agent: String, Codable, CaseIterable {
-    case dsh, antigravity, claude, codex, cursor, gemini, copilot, opencode, pi
+    case dsh, antigravity, claude, codex, cursor, gemini, copilot, opencode, pi, doubao, workbuddy
+
+    package var name: String {
+        switch self {
+        case .dsh: "DeepSeek Harness"
+        case .antigravity: "Antigravity"
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .gemini: "Gemini CLI"
+        case .cursor: "Cursor"
+        case .copilot: "GitHub Copilot CLI"
+        case .opencode: "OpenCode"
+        case .pi: "Pi"
+        case .doubao: "豆包工作"
+        case .workbuddy: "WorkBuddy"
+        }
+    }
 }
 
 package struct Event: Codable {
