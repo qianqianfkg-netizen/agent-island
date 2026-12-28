@@ -93,7 +93,7 @@ build() {
     if [ "${AGENT_ISLAND_STAGING:-}" = 1 ] && [ -d "$package" ] &&
        [ -x "$package/Contents/MacOS/NotchIsland" ] &&
        [ -z "$(find "$root/Sources" "$root/Resources/AgentIcons" "$root/Resources/AppIcon.icns" \
-            "$root/Info.plist" "$root/docs/installation.md" "$root/docs/installation.html" \
+            "$root/Info.plist" "$root/docs/installation.md" \
             "$root/integrations/pi" "$root/integrations/opencode" \
             -newer "$package/Contents/MacOS/NotchIsland" -print -quit 2>/dev/null)" ]; then
         echo "Built $package (reused staging build)"
@@ -124,7 +124,6 @@ build() {
     cp Resources/AppIcon.icns "$out/Contents/Resources/AppIcon.icns"
     cp LICENSE "$out/Contents/Resources/"
     cp docs/installation.md "$out/Contents/Resources/installation.md"
-    cp docs/installation.html "$out/Contents/Resources/installation.html"
     cp Resources/AgentIcons/doubao.png Resources/AgentIcons/workbuddy.svg Resources/AgentIcons/SOURCES.md "$out/Contents/Resources/AgentIcons/"
     cp -R integrations/opencode integrations/pi "$out/Contents/Resources/integrations/"
     touch "$out/Contents/Resources/agent-island.install"

@@ -116,7 +116,7 @@ func testProbeAndAttach() throws {
     precondition(probe.launchGuidance(app: translocated, isBundle: false, isTest: false) == nil)
     precondition(probe.launchGuidance(app: translocated, isBundle: true, isTest: true) == nil)
     precondition(probe.launchGuidance(app: app, isBundle: true, isTest: false) == nil)
-    check(InstallGuide.privacySecurityLink, "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension")
+    check(InstallGuide.privacySecurityLink, "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security")
     precondition(InstallGuide.manualPrivacyPath.contains("隐私与安全性"))
     let tempApp = try makeFakeIslandApp(root + "/tmp/Agent Island.app", helper: "#!/bin/sh\n")
     if case .unstable = probe.installIssue(app: tempApp) {} else { fatalError("temporary path accepted") }

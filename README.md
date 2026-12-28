@@ -13,8 +13,8 @@
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
   <a href="#接入指南">接入指南</a> ·
-  <a href="assets/readme/hero.png">静态预览</a> ·
-  <a href="docs/installation.md">安装说明</a>
+  <a href="#独立插件">独立插件</a> ·
+  <a href="assets/readme/hero.png">静态预览</a>
 </p>
 
 三个数字从左到右表示 **运行中、待处理或出错、已完成未读**。比如上图的[三条模拟任务](assets/readme/source/open.png)中，Codex 在跑测试，DeepSeek Harness 在等你审批，Claude Code 已经完成。点开需要处理的那一行，回到原应用就能继续。
@@ -25,11 +25,30 @@
 
 ### 1. 安装应用
 
-在 [发布页](https://github.com/qianqianfkg-netizen/agent-island/releases) 查找以 `Agent-Island-` 开头的 ZIP。Apple 芯片选 `arm64`，Intel 芯片选 `x86_64`。如果还没有适合你的安装包，展开下方的「从源码安装」。
+在[发布页](https://github.com/qianqianfkg-netizen/agent-island/releases)下载主应用 `Agent-Island-<版本>-<架构>.zip`。Apple 芯片选 `arm64`，Intel 芯片选 `x86_64`。如果没有适合你的安装包，展开下方的「从源码安装」。
 
-解压后双击 **`安装助手.command`**。它会把 App 复制到你的“应用程序”文件夹，尝试启动并打开“隐私与安全性”。也可以手动把 `Agent Island.app` 拖进“应用程序”，再从那里打开。
+**使用 WorkBuddy、豆包工作或 DeepSeek Harness（DSH）时，还要单独下载对应的[插件 ZIP](#独立插件)。** 其他 8 款 Agent 只需主应用。
 
-> 安装包仅做了临时签名，未经 Apple 公证。若首次打开被拦截，请先确认下载来源可信，再按[安装说明](docs/installation.md)处理。解压后的 `INSTALL.html` 也可以离线查看。
+#### 方式一：直接丢给 AI 助手安装（推荐）
+
+如果你电脑上有能操作本机文件的 AI 助手（如 Claude Code、Codex、Cursor、Antigravity、DSH、Pi 等），下载 ZIP 后**不用自己解压或拖拽**，直接把下面这段话连同 ZIP 文件路径发给它即可：
+
+```text
+请帮我安装 Agent Island。ZIP 路径：<这里填下载好的 zip 路径>。
+请先解压并阅读包里的 INSTALL.md，严格按里面的安全步骤把它复制到“应用程序”文件夹，
+然后帮我打开“系统设置 → 隐私与安全性 → 安全性”。等我手动点“仍要打开”并输入密码后，你再帮我确认它已启动。
+```
+
+AI 助手会完成解压、校验、复制和打开设置页；你只需在系统设置里点一次 **「仍要打开」** 并输入密码（或按指纹）。
+
+#### 方式二：手动安装
+
+适合喜欢自己动手的同学：
+
+1. 解压主应用 ZIP，把 `Agent Island.app` 拖进 `/Applications`（或当前用户的 `~/Applications`，无需管理员密码）。
+2. 从“应用程序”打开 `Agent Island.app`。若 macOS 提示未公证被拦截，确认下载来源可信后，打开 **苹果菜单 → 系统设置 → 隐私与安全性 → 滚动到底部“安全性”区域**，找到 Agent Island 并点 **「仍要打开」** 输入密码确认。
+
+> 安装包仅做了临时签名，未经 Apple 公证，因此无论哪种方式首次打开都需要你亲自确认一次。解压后的 `INSTALL.md` 包含完整步骤。
 
 <details>
 <summary><strong>从源码安装</strong>（需要 Xcode Command Line Tools 和 Swift 5.9+）</summary>
@@ -44,13 +63,16 @@ cd agent-island
 
 脚本会编译、安装并启动应用。默认不修改任何 Agent 配置，也不开启登录时启动。
 
+如果还需要独立插件，可以在仓库根目录运行 `sh ./package.sh`，从 `build/` 目录取出需要的插件 ZIP，再按下方说明安装。
+
 </details>
 
 ### 2. 接入一个 Agent
 
-点击菜单栏的**胶囊图标 → 管理 Agent**，选择已安装的 Agent，点「一键接入…」，核对配置路径和备份说明后再确认。
+点击菜单栏的**胶囊图标 → 管理 Agent**，选择你正在使用的 Agent。
 
-如果用的是 **Codex、DeepSeek Harness、豆包工作或 WorkBuddy**，先按[接入指南](#接入指南)完成额外授权或插件安装。
+- 看到「一键接入…」时，点击并核对配置路径和备份说明后确认。**Codex** 还需[允许 Hooks](#一键接入)。
+- 看到「独立插件」时，点「查看独立插件安装说明…」，按[对应步骤](#独立插件)在该 Agent 的客户端里安装并启用插件。
 
 ### 3. 试一个任务
 
@@ -58,27 +80,33 @@ cd agent-island
 
 ## 接入指南
 
-支持 11 款 Agent。其中 **Claude Code、Antigravity、Cursor、Gemini CLI、GitHub Copilot CLI、OpenCode、Pi** 都可以直接从「管理 Agent」接入。
+Agent Island 支持 11 款 Agent，其中 8 款可从菜单直接接入，3 款通过独立插件接入。
 
-- Claude Code 可以提醒权限请求。Antigravity 能提醒明确的提问，但和 Cursor 一样，没有原生审批提醒。长时间运行不会被当成等待审批。
-- GitHub Copilot CLI 为实验性支持，事件字段可能随版本变化。Pi 如果显示「旧版待升级」，按提示移除旧版扩展后再接入。
+### 一键接入
 
-### 需要额外确认的 4 款 Agent
+**Claude Code、Codex、Antigravity、Cursor、Gemini CLI、GitHub Copilot CLI、OpenCode、Pi** 都可以在「管理 Agent」里接入。
 
-| Agent | 还需要做什么 |
+- **Codex** 接入后，在 Codex CLI 执行 `/hooks`，或在 ChatGPT / Codex 桌面端的「设置 → Hooks」允许 `agent-island`，再重启 Codex。仅支持本地会话，能提醒需要回答才能继续的提问，**不提醒人工审批**。
+- **Claude Code** 可以提醒权限请求。**Antigravity** 能提醒明确的提问，但和 **Cursor** 一样，没有原生审批提醒。长时间运行不会被当成等待审批。
+- **GitHub Copilot CLI** 为实验性支持，事件字段可能随版本变化。**Pi** 如果显示「旧版待升级」，按提示移除旧版扩展后再接入。
+
+### 独立插件
+
+主应用不再内置或导出这三个插件。从[发布页](https://github.com/qianqianfkg-netizen/agent-island/releases)按需下载对应 ZIP，保持 Agent Island 运行，在各自客户端完成安装和授权。
+
+**WorkBuddy 和豆包工作**共用一个传递任务状态的原生探针。在「管理 Agent」底部查看「原生探针」，若未安装，点「安装/修复原生探针…」并确认。显示「已就绪」即可。**DSH 无需探针。**
+
+| 安装说明 | 下载后怎么装 |
 | --- | --- |
-| Codex | 一键接入后，在 CLI 执行 `/hooks`，或在 ChatGPT / Codex 桌面端的「设置 → Hooks」允许 `agent-island`，再重启 Codex。 |
-| DeepSeek Harness（DSH） | 选「安装/更新 DSH 插件…」，在 DSH 插件管理器中添加提示的本地目录，确认后重启。支持 0.3.x 和 0.4.x。 |
-| 豆包工作 | 选「准备豆包工作插件…」，在独立桌面客户端上传导出的个人插件 ZIP 并启用。 |
-| WorkBuddy | 选「准备 WorkBuddy 插件…」，在桌面端 5.3.5+ 添加导出的本地插件市场，安装并启用 `agent-island`。 |
+| [WorkBuddy](docs/workbuddy-agent-island.INSTALL.md) | 将 `workbuddy-agent-island.zip` 解压到长期保留的位置。在桌面端 5.3.5+ 的「插件 → + → 添加插件市场」选择解压后的根目录，保留隐藏的 `.codebuddy-plugin` 文件夹，再安装并启用 `agent-island`。 |
+| [豆包工作](docs/doubao-agent-island.INSTALL.md) | 在独立桌面客户端打开「插件·技能·伙伴 → 插件 → 添加/上传插件」，选择 `doubao-agent-island.zip` 作为个人插件上传，授权并启用。 |
+| [DSH](docs/dsh-agent-island.INSTALL.md) | 将 `dsh-agent-island.zip` 解压到长期保留的位置。在 DSH 0.3.x 或 0.4.x 的插件管理器中选择「添加插件 → 本地目录」，选中完整目录，确认后重启 DSH。 |
 
-DSH 支持审批提醒。Codex 只监控本地会话，能提醒必须回答才能继续的提问，**不提醒人工审批**。豆包工作没有审批或独立错误事件。
-
-豆包工作和 WorkBuddy 已通过隔离测试，真实客户端接入仍待验证。导出插件后需要在对应客户端手动启用。详见[接入步骤](docs/installation.md)和[验证记录](docs/validation.md)。
+DSH 插件直接连接本机应用，支持审批提醒。豆包工作没有审批或独立错误事件。三个独立包已通过隔离测试，客户端实际加载和 WorkBuddy 审批提醒仍待实机验证。详见[验证记录](docs/validation.md)。
 
 ## 日常使用
 
-- **找出需要处理的任务。** 待处理和出错的会话排在前面。有错误时，中间的黄色暂停符号会变成红色感叹号。
+- **找出需要处理的任务。** 待处理和出错的会话排在前面。有错误时，中间的黄色暂停符号会变成红色感叹号。任务完成或出错后，计时停止，保留本轮耗时。
 - **切回工作现场。** 点击卡片通常会激活对应应用。普通终端只能切回应用，WezTerm 和 tmux 会尝试定位到原分屏。点行尾的 × 只会移除卡片，任务继续执行。
 - **选择想听到的提醒。** 在菜单栏分别开关待处理、出错和完成提示音，也可以选择「全部静音」。
 - **减少后台任务打扰。** Pi 的后台 RPC 任务正常完成后默认静音，5 秒后归档。点击这类卡片不会切换窗口。归档时间可在「后台任务完成后归档」里调整，出错和待处理仍会提醒。
@@ -94,12 +122,12 @@ Agent Island 使用 Swift、AppKit 和 SwiftUI 开发，零第三方依赖。状
 <details>
 <summary><strong>如何升级、断开或卸载？</strong></summary>
 
-- **升级**时先退出，用新版 App 替换同一位置的旧版，再重新打开。
-- **断开**时在「管理 Agent」里点「断开接入…」。DSH、豆包工作和 WorkBuddy 的插件请在各自应用里移除。
-- **卸载**前先断开接入，再退出并移除 App。源码安装可用 `./install.sh uninstall`。备份会保留。
+- **升级**时先退出，用新版 App 替换同一位置的旧版，再重新打开。若之前用的是旧版导出的 1.0.0 插件，请下载对应的 1.1.0 独立包，按包内 `INSTALL.md` 在客户端更新。主应用不会自动更新插件。
+- **断开**时在「管理 Agent」里点「断开接入…」。独立插件请在各自客户端里停用或移除。断开最后一个 Agent 后，共享探针仍会保留。
+- **卸载**前先断开接入并停用插件。确认没有 Agent 需要探针后，点「管理 Agent → 移除原生探针…」，再退出并移除 App。源码安装可用 `./install.sh uninstall`。旧插件导出目录和备份会保留。
 
 </details>
 
-[安装、升级与移除](docs/installation.md) · [数据边界与验证记录](docs/validation.md) · [DSH 插件说明](integrations/dsh-agent-island/README.md)
+[安装、升级与移除](docs/installation.md) · [数据边界与验证记录](docs/validation.md) · [独立插件](#独立插件)
 
 基于 [Notch Island](https://github.com/MANISH007700/notch-island) 开发，沿用 `NotchIsland` 可执行文件名和 `~/.notch-island/` 状态目录。采用 [MIT 许可证](LICENSE)。

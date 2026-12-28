@@ -17,7 +17,7 @@ enum InstallGuide {
     static let applicationsPath = "/Applications"
     static let userApplicationsPath = "~/Applications"
     // Fixed System Settings deep link (macOS 13+); the legacy link is only a fallback.
-    static let privacySecurityLink = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+    static let privacySecurityLink = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"
     static let legacyPrivacySecurityLink = "x-apple.systempreferences:com.apple.preference.security"
     static let manualPrivacyPath = "系统设置 → 隐私与安全性"
     static let openApplicationsTitle = "打开应用程序文件夹"
