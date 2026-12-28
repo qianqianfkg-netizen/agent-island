@@ -15,23 +15,49 @@ extension AppDelegate {
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didActivateApplicationNotification] {
             workspace.notificationCenter.addObserver(self, selector: #selector(appChanged(_:)), name: name, object: nil)
         }
-        if let front = workspace.frontmostApplication { store.activate(aliases(front)) }
+        if let front = workspace.frontmostApplication {
+            store.activate(aliases(front), bundleID: front.bundleIdentifier)
+        }
         requestSnapshot()
     }
 
+    private func bundleMetadata(_ app: NSRunningApplication) -> (bundleName: String?, displayName: String?, executable: String?) {
+        guard let url = app.bundleURL,
+              let data = try? Data(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return (nil, nil, nil)
+        }
+        return (plist["CFBundleName"] as? String, plist["CFBundleDisplayName"] as? String, plist["CFBundleExecutable"] as? String)
+    }
+
     func aliases(_ app: NSRunningApplication) -> Set<String> {
-        var values = Set([app.bundleIdentifier, app.localizedName, app.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0?.lowercased() })
+        let meta = bundleMetadata(app)
+        let extra = app.bundleURL.map { $0.deletingPathExtension().lastPathComponent }.map { [$0] } ?? []
+        var values = HostMatch.appAliases(bundleID: app.bundleIdentifier, localizedName: app.localizedName,
+                                          bundleName: meta.bundleName, displayName: meta.displayName,
+                                          executableName: meta.executable, extra: extra)
         if values.contains("com.apple.terminal") { values.insert("apple_terminal") }
         if values.contains("com.googlecode.iterm2") { values.formUnion(["iterm.app", "iterm2"]) }
         if values.contains("com.microsoft.vscode") { values.insert("vscode") }
+        if values.contains("dev.warp.warp-stable") { values.formUnion(["warp", "warpterminal"]) }
+        if let agent = Agent.allCases.first(where: {
+            HostMatch.isAgentApplication($0, bundleID: app.bundleIdentifier, aliases: values)
+        }) {
+            values.formUnion(agent.bundleIDs.map { $0.lowercased() })
+            values.formUnion(agent.appNames.map { $0.lowercased() })
+        }
         return values
     }
 
     @objc func appChanged(_ note: Notification) {
-        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, let id = app.bundleIdentifier else { return }
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
         let active = note.name == NSWorkspace.didActivateApplicationNotification
-        if active { store.activate(aliases(app)) }
-        let known = Agent.allCases.first { $0.bundleIDs.contains(id) }
+        // Keep the last real front app while the island's own panel/menu briefly activates.
+        if active, app.processIdentifier != getpid() {
+            store.activate(aliases(app), bundleID: app.bundleIdentifier)
+        }
+        guard let id = app.bundleIdentifier else { return }
+        let known = Agent.allCases.first { HostMatch.isAgentApplication($0, bundleID: id, aliases: aliases(app)) }
         let terminal = ["com.apple.Terminal", "com.googlecode.iterm2", "com.github.wez.wezterm", "com.mitchellh.ghostty", "com.microsoft.VSCode", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty"].contains(id)
         guard known != nil || terminal else { return }
         if let known { discover([known]) }
@@ -87,6 +113,22 @@ extension AppDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
     }
 
+    private func bringToFront(_ app: NSRunningApplication) -> Bool {
+        if app.isHidden { app.unhide() }
+        // macOS 14 cooperative activation: make this accessory app active, yield
+        // activation to the target, then let the target take focus from us.
+        if !NSApp.isActive { NSApp.activate() }
+        NSApp.yieldActivation(to: app)
+        if app.activate(from: NSRunningApplication.current, options: [.activateAllWindows]) { return true }
+        return app.activate(options: [.activateAllWindows])
+    }
+
+    private func archiveIfActive(_ app: NSRunningApplication, session: Session) {
+        let active = FocusActivation.isActive(app.isActive, frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                                              targetBundleID: app.bundleIdentifier)
+        if active { store.archiveOpened(session) }
+    }
+
     func select(_ s: Session) {
         hover(false)
         // Background Pi runs headlessly (RPC): there is no readable window to jump back to.
@@ -114,18 +156,39 @@ extension AppDelegate {
         }
         guard let app else { return }
         let workspace = NSWorkspace.shared
-        let previous = workspace.frontmostApplication
-        let sent = app.activate(options: [.activateIgnoringOtherApps])
-        // macOS 14 ignores the option; a sent request need not actually switch focus.
+        let clickedFrontPID = workspace.frontmostApplication?.processIdentifier
+        let islandPID = getpid()
+        let sent = bringToFront(app)
+        // A sent request need not actually switch focus (even on macOS 14+); verify
+        // and fall back to opening the running bundle only while the user has not
+        // switched to a different non-target application.
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(sent ? 200 : 0)) { [weak self] in
-            if app.isActive { self?.store.archiveOpened(s); return }
-            guard !app.isTerminated, workspace.frontmostApplication == previous, let url = app.bundleURL else { return }
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            workspace.openApplication(at: url, configuration: config) { [weak self] opened, error in
-                guard let opened, error == nil else { return }
-                DispatchQueue.main.async {
-                    if opened.isActive { self?.store.archiveOpened(s) }
+            guard let self else { return }
+            let current = workspace.frontmostApplication
+            let active = FocusActivation.isActive(app.isActive, frontmostBundleID: current?.bundleIdentifier,
+                                                  targetBundleID: app.bundleIdentifier)
+            switch FocusActivation.followUp(targetActive: active, targetTerminated: app.isTerminated,
+                                            hasBundleURL: app.bundleURL != nil,
+                                            targetPID: app.processIdentifier,
+                                            clickedFrontPID: clickedFrontPID,
+                                            currentFrontPID: current?.processIdentifier,
+                                            islandPID: islandPID) {
+            case .archive:
+                self.store.archiveOpened(s)
+            case .stop:
+                break
+            case .openApplication:
+                guard let url = app.bundleURL else { return }
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                workspace.openApplication(at: url, configuration: config) { [weak self] opened, error in
+                    guard let opened, error == nil else { return }
+                    DispatchQueue.main.async {
+                        self?.archiveIfActive(opened, session: s)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
+                            self?.archiveIfActive(opened, session: s)
+                        }
+                    }
                 }
             }
         }

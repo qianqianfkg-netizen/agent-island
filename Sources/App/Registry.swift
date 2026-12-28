@@ -11,12 +11,29 @@ extension Agent {
         case .antigravity: ["com.google.antigravity", "com.google.antigravity-ide"]
         case .dsh: ["com.deepseek.dsh"]
         // Community-observed macOS bundle IDs (not verified against a locally installed app).
+        // Matching also falls back to appNames and the host process's real bundle ID so an
+        // installed client with a different bundle ID still focuses/clears correctly.
         case .doubao: ["com.work.pc.doubao"]
         case .workbuddy: ["com.tencent.workbuddy.mac", "com.workbuddy.workbuddy"]
         case .cursor: ["com.todesktop.230313mzl4w4u92"]
         case .codex: ["com.openai.codex"]
         case .claude: ["com.anthropic.claudefordesktop"]
         case .opencode: ["ai.opencode.desktop"]
+        default: []
+        }
+    }
+    // Canonical application names used only when the bundle ID is unknown or differs from
+    // the community-observed value. Compared after case/space/punctuation normalization.
+    var appNames: [String] {
+        switch self {
+        case .antigravity: ["Antigravity", "Antigravity IDE"]
+        case .dsh: ["DeepSeek Harness", "DSH"]
+        case .doubao: ["DoubaoWork", "Doubao Work", "豆包工作"]
+        case .workbuddy: ["WorkBuddy", "Work Buddy"]
+        case .cursor: ["Cursor"]
+        case .codex: ["Codex", "ChatGPT"]
+        case .claude: ["Claude"]
+        case .opencode: ["OpenCode", "OpenCode Desktop"]
         default: []
         }
     }

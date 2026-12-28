@@ -88,14 +88,23 @@ struct Session: Identifiable {
     }
 
     func destination<App>(in apps: [App], aliases: (App) -> Set<String>, bundleID: (App) -> String?) -> App? {
-        if let host = host?.lowercased(), let exact = apps.first(where: { aliases($0).contains(host) }) { return exact }
-        return apps.first { agent.bundleIDs.contains(bundleID($0) ?? "") }
+        if let host, !host.isEmpty,
+           let exact = apps.first(where: { HostMatch.host(host, matches: aliases($0)) }) { return exact }
+        if let bundle = apps.first(where: { app in
+            guard let id = bundleID(app)?.lowercased() else { return false }
+            return agent.bundleIDs.contains { $0.lowercased() == id }
+        }) { return bundle }
+        // Unknown/changed bundle ID and a localized or helper host name: identify the app
+        // by its own aliases against the agent's canonical application names.
+        return apps.first { HostMatch.isAgentApplication(agent, bundleID: bundleID($0), aliases: aliases($0)) }
     }
 }
 
 // Confined to the main dispatch queue. No client descriptor enters the store.
 final class Store {
     var foreground = Set<String>()
+    private var foregroundBundleID: String?
+    private var foregroundAgents = Set<Agent>()
     private var dismissed: [String: (date: Date, timestamp: Int64?)] = [:]
     private struct TurnMark {
         var terminal: Status?
@@ -105,14 +114,26 @@ final class Store {
     }
     private var turns: [String: TurnMark] = [:]
 
-    func activate(_ names: Set<String>) {
-        foreground = names
-        for s in sessions.values where s.status == .done && !s.background && isFront(s.host) { archive(s.id) }
+    func activate(_ names: Set<String>, bundleID: String? = nil) {
+        foreground = Set(names.map { $0.lowercased() })
+        foregroundBundleID = bundleID?.lowercased()
+        foregroundAgents = Set(Agent.allCases.filter {
+            HostMatch.isAgentApplication($0, bundleID: bundleID, aliases: foreground)
+        })
+        for s in Array(sessions.values) where s.status == .done && !s.background && isFront(s) { archive(s.id) }
     }
 
-    private func isFront(_ host: String?) -> Bool {
-        guard let host else { return false }
-        return foreground.contains(host.lowercased())
+    private func isFront(_ s: Session) -> Bool {
+        if let host = s.host, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if HostMatch.host(host, matches: foreground) { return true }
+            // A concrete other host (e.g. Terminal/VSCode/IDE or another Agent's desktop
+            // app) must not clear by Agent-level fallback when its desktop app opens.
+            if HostMatch.isKnownOtherHost(host, excluding: s.agent) { return false }
+        }
+        if foregroundAgents.contains(s.agent) { return true }
+        if let id = foregroundBundleID,
+           s.agent.bundleIDs.contains(where: { $0.lowercased() == id }) { return true }
+        return false
     }
 
     func recover(_ e: Event, since: Date) {
@@ -325,7 +346,7 @@ final class Store {
         if let pid = e.pid, pid > 1 { s.pid = pid }
         s.host = e.host_app ?? s.host
         s.target = e.terminal_target ?? s.target
-        if status == .done && !s.background && isFront(s.host) { archive(s.id, timestamp: s.timestamp); return }
+        if status == .done && !s.background && isFront(s) { archive(s.id, timestamp: s.timestamp); return }
         sessions[e.key] = s
         scheduleExpiry()
         changed(old?.status != status && status != .running ? s : nil)

@@ -47,7 +47,7 @@ cleanup() {
 trap cleanup EXIT
 export HOME="$tmp"
 swiftc -package-name island -module-name Shared -emit-library -emit-module -emit-module-path "$tmp/Shared.swiftmodule" Sources/Shared/*.swift -o "$tmp/libShared.dylib"
-swiftc -package-name island -I "$tmp" -L "$tmp" -lShared Sources/App/Store.swift Sources/App/AntigravityInfo.swift Sources/App/Recovery.swift Sources/App/Registry.swift Sources/App/Probe.swift Sources/App/InstallGuide.swift Sources/App/Logos.swift Tests/*.swift -o "$tmp/tests"
+swiftc -package-name island -I "$tmp" -L "$tmp" -lShared Sources/App/Focus.swift Sources/App/Store.swift Sources/App/AntigravityInfo.swift Sources/App/Recovery.swift Sources/App/Registry.swift Sources/App/Probe.swift Sources/App/InstallGuide.swift Sources/App/Logos.swift Tests/*.swift -o "$tmp/tests"
 "$tmp/tests"
 if build_out=$(swift build -c release -q ${SWIFTPM_FLAGS:-} 2>&1); then
     bin=$(swift build -c release --show-bin-path ${SWIFTPM_FLAGS:-})

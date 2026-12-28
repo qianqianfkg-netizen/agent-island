@@ -306,6 +306,11 @@ with socket.socket(socket.AF_UNIX) as server:
                   'tool_end', None, agent='doubao', summary='npm')
     expect_script(doubao_script, dict(session_id='db-1', cwd='/tmp/doubao', hook_event_name='Stop',
                                       last_assistant_message=None), 'done', None, agent='doubao', title=None, summary=None)
+    # External plugin hosts report the host bundle ID when no app process ancestor is available.
+    os.environ['__CFBundleIdentifier'] = 'com.work.pc.doubao'
+    os.environ.pop('TERM_PROGRAM', None)
+    receive(dict(session_id='db-host', cwd='/tmp/doubao', pid=os.getpid(), hook_event_name='Stop'), 'done',
+            '--agent', 'doubao', '--event', 'Stop', '--parent', '1', host_app='com.work.pc.doubao')
     # Missing probe: the plugin hook stays silent and exits zero.
     missing_home = os.path.join(os.environ['HOME'], 'plugin-no-probe-home')
     os.makedirs(missing_home, exist_ok=True)
@@ -334,6 +339,9 @@ with socket.socket(socket.AF_UNIX) as server:
                   agent='workbuddy', summary='工具执行失败')
     expect_script_none(wb_script, dict(wb, hook_event_name='Notification', notification_type='idle_prompt'), wb_env)
     run_script(wb_script, wb, {'HOME': missing_home, 'CODEBUDDY_PLUGIN_ROOT': wb_plugin})
+    os.environ['__CFBundleIdentifier'] = 'com.tencent.workbuddy.mac'
+    receive(dict(session_id='wb-host', cwd='/tmp/workbuddy', pid=os.getpid(), hook_event_name='Stop'), 'done',
+            '--agent', 'workbuddy', '--event', 'Stop', '--parent', '1', host_app='com.tencent.workbuddy.mac')
     print('Doubao Work and WorkBuddy plugin hook scripts passed')
     show('connected', [receive(data,'tool_start') for _ in range(50)])
     payload = json.dumps(dict(data,hookEventName='PostToolUse',error='SECRET',toolCall=dict(name='write_file',args={'content':'SECRET'+'a'*65536}))).encode()

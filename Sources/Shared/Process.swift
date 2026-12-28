@@ -59,25 +59,48 @@ package func runningPID(in workdir: String, executableNames: Set<String>, starte
     return nil
 }
 
+// Resolve the enclosing app bundle for an executable path. A top-level app executable
+// (`Foo.app/Contents/MacOS/Foo`) identifies the host immediately; nested helpers and
+// bundled CLIs only provide a fallback so a CLI launched from a terminal still reports
+// the terminal instead of the app that happens to ship the binary.
+package func appHostIdentity(forExecutablePath path: String) -> (host: String?, isAppExecutable: Bool) {
+    func host(forPrefix prefix: String) -> String? {
+        let app = prefix + ".app"
+        let name = String(prefix.split(separator: "/").last ?? "")
+        if let id = Bundle(path: app)?.bundleIdentifier, !id.isEmpty { return id }
+        return name.isEmpty ? nil : name
+    }
+    if path.components(separatedBy: ".app/").count == 2,
+       let range = path.range(of: ".app/Contents/MacOS/") {
+        return (host(forPrefix: String(path[..<range.lowerBound])), true)
+    }
+    if let range = path.range(of: ".app/") {
+        return (host(forPrefix: String(path[..<range.lowerBound])), false)
+    }
+    return (nil, false)
+}
+
 // Walk up from `pid`: the first non-shell process is the agent, the first app executable is the terminal.
 package func terminalInfo(from pid: pid_t) -> (host: String?, pid: Int32?) {
     var host: String?
+    var fallbackHost: String?
     let shells: Set = ["sh", "bash", "zsh", "dash", "fish"]
     var agent: Int32?
     var pid = pid
     for _ in 0..<12 where pid > 1 {
         guard let path = executablePath(pid) else { break }
         if agent == nil && !shells.contains((path as NSString).lastPathComponent) { agent = pid }
+        let identity = appHostIdentity(forExecutablePath: path)
         // Only an app's own executable (Contents/MacOS) counts: a CLI or helper shipped inside
         // another app bundle, like Codex inside ChatGPT.app, is the agent, not the terminal.
         // Count nested `.app/` components so bundled CLIs keep walking up to Terminal/ChatGPT.
-        if path.components(separatedBy: ".app/").count == 2,
-           let range = path.range(of: ".app/Contents/MacOS/") {
-            host = String(path[..<range.lowerBound].split(separator: "/").last ?? "")
+        if identity.isAppExecutable {
+            host = identity.host
             break
         }
+        if fallbackHost == nil, let candidate = identity.host { fallbackHost = candidate }
         guard let next = parentPID(pid) else { break }
         pid = next
     }
-    return (host, agent)
+    return (host ?? fallbackHost, agent)
 }
