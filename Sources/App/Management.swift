@@ -26,7 +26,7 @@ extension AppDelegate {
         let probe = Probe(root: registry.root)
         let probeState = probe.inspect(app: appURL)
         if case .wrongLocation = probeState {
-            let warning = menu.addItem(withTitle: "安装位置需调整：请将 Agent Island 拖到“应用程序”文件夹后重新打开", action: nil, keyEquivalent: "")
+            let warning = menu.addItem(withTitle: "运行路径受限：请放入“应用程序”或按 INSTALL.md 处理临时隔离后重开", action: nil, keyEquivalent: "")
             warning.isEnabled = false
             let openApps = menu.addItem(withTitle: "打开“应用程序”文件夹…", action: #selector(openApplicationsFolder(_:)), keyEquivalent: "")
             openApps.target = self

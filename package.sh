@@ -149,9 +149,13 @@ case "$(lipo -archs "$app/Contents/MacOS/NotchIsland" 2>/dev/null)" in *"$arch"*
 for absent in INSTALL.html 安装助手.command 打开隐私与安全性.command 打开隐私与安全性.webloc; do
     [ ! -e "$verify/main/$absent" ] || fail "Main ZIP must not include deprecated helper: $absent"
 done
+grep -q '/Applications/Agent Island.app' "$verify/main/INSTALL.md" || fail 'INSTALL.md missing unified /Applications path'
+grep -q 'com.apple.quarantine' "$verify/main/INSTALL.md" || fail 'INSTALL.md missing quarantine guidance'
+grep -q 'No such xattr' "$verify/main/INSTALL.md" || fail 'INSTALL.md missing quarantine verification criterion'
 grep -q 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security' "$verify/main/INSTALL.md" || fail 'INSTALL.md missing Privacy & Security deep link'
 grep -q '仍要打开' "$verify/main/INSTALL.md" || fail 'INSTALL.md missing Open Anyway guidance'
 grep -q 'AppTranslocation' "$verify/main/INSTALL.md" || fail 'INSTALL.md missing location guidance'
+grep -q '禁止' "$verify/main/INSTALL.md" || fail 'INSTALL.md missing safety boundaries'
 
 ditto -x -k "$zips/$dsh_name" "$verify/dsh"
 for f in package.json index.js cordis.patch.yml icon.svg locale/zh.json locale/en.json INSTALL.md; do

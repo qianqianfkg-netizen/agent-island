@@ -35,20 +35,22 @@
 
 ```text
 请帮我安装 Agent Island。ZIP 路径：<这里填下载好的 zip 路径>。
-请先解压并阅读包里的 INSTALL.md，严格按里面的安全步骤把它复制到“应用程序”文件夹，
-然后帮我打开“系统设置 → 隐私与安全性 → 安全性”。等我手动点“仍要打开”并输入密码后，你再帮我确认它已启动。
+请先解压并阅读包里的 INSTALL.md，严格按里面的步骤安装到 /Applications/Agent Island.app，
+启动后检查真实进程路径。如果系统拦截，帮我打开“系统设置 → 隐私与安全性 → 安全性”；
+如果出现 AppTranslocation 临时隔离且系统设置里没有“仍要打开”，先问我确认后再清除隔离属性并重启验证。
 ```
 
-AI 助手会完成解压、校验、复制和打开设置页；你只需在系统设置里点一次 **「仍要打开」** 并输入密码（或按指纹）。
+AI 助手会完成解压、校验、复制和真实运行状态检查；你只需按提示在系统设置里点一次 **「仍要打开」**，或在确认来源可信后同意清除下载隔离属性。
 
 #### 方式二：手动安装
 
 适合喜欢自己动手的同学：
 
-1. 解压主应用 ZIP，把 `Agent Island.app` 拖进 `/Applications`（或当前用户的 `~/Applications`，无需管理员密码）。
+1. 解压主应用 ZIP，**用访达（Finder）**把 `Agent Island.app` 拖进 `/Applications`（若无写权限再拖进 `~/Applications`）。
 2. 从“应用程序”打开 `Agent Island.app`。若 macOS 提示未公证被拦截，确认下载来源可信后，打开 **苹果菜单 → 系统设置 → 隐私与安全性 → 滚动到底部“安全性”区域**，找到 Agent Island 并点 **「仍要打开」** 输入密码确认。
+3. 若已放进 `/Applications` 仍弹出临时隔离（`AppTranslocation`）提示，说明下载隔离属性 `com.apple.quarantine` 未清除；确认来源可信后，可在终端运行 `xattr -dr com.apple.quarantine "/Applications/Agent Island.app"`，用 `xattr -p com.apple.quarantine "/Applications/Agent Island.app"` 确认返回 `No such xattr` 后重新打开。
 
-> 安装包仅做了临时签名，未经 Apple 公证，因此无论哪种方式首次打开都需要你亲自确认一次。解压后的 `INSTALL.md` 包含完整步骤。
+> 安装包仅做了临时签名，未经 Apple 公证。不想手动操作也可以直接把 ZIP 丢给 AI 助手，它会按包内 `INSTALL.md` 完成检查与处理。
 
 <details>
 <summary><strong>从源码安装</strong>（需要 Xcode Command Line Tools 和 Swift 5.9+）</summary>

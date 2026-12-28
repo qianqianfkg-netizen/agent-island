@@ -1,6 +1,6 @@
-# Agent Island 安装、升级与移除
+# Agent Island 安装、升级与移除（供 AI 助手读取执行）
 
-本说明适用于 Agent Island 主应用 ZIP 包（`Agent-Island-<版本>-<架构>.zip`），包含两种安装方式：**交给 AI 助手安装（推荐）**，或**手动安装**。应用为临时签名（ad-hoc），**未经 Apple 开发者签名或公证**，首次打开需用户本人在系统设置中确认放行。
+本文档专供本地 AI Agent（如 Claude Code、Codex、Cursor、Antigravity、DSH、豆包工作、Pi 等）读取执行，用于在 macOS 14+ 上安装临时签名（ad-hoc）、未经 Apple 公证的主应用包 `Agent-Island-<版本>-<架构>.zip`。面向用户的自助安装说明见仓库 `README.md`。
 
 ## 包内容
 
@@ -13,39 +13,45 @@
 
 ## 首次安装
 
-### 方式一：交给 AI 助手安装（推荐，供本机 Agent 读取执行）
+### 安全边界（必须遵守）
+- **禁止**使用 `sudo`；**禁止**用 `spctl` 关闭或绕过 Gatekeeper；**禁止**未经用户明确确认修改宿主 Agent 配置或安装独立插件；**禁止**覆盖非本应用的未知文件。
+- 清除隔离属性（`xattr -dr com.apple.quarantine`）仅在**向用户说明原因并取得明确同意后**执行，不得擅自执行。
 
-如果你是正在帮助用户安装 Agent Island 的本地 AI Agent（如 Claude Code、Codex、Cursor、Antigravity、DSH、Pi 等），请严格按以下步骤执行：
+### 执行步骤
+1. **检查环境**：确认是 macOS 14 或更高版本，确认 `uname -m` 架构与包名（`arm64` / `x86_64`）一致。
+2. **解压并校验**：解压 ZIP 到临时目录；确认含 `Agent Island.app`；`plutil -extract CFBundleIdentifier raw "<app>/Contents/Info.plist"` 输出 `local.agent-island`；存在 `<app>/Contents/Resources/agent-island.install`；`codesign --verify --deep --strict "<app>"` 通过。
+3. **安装位置（唯一规则）**：
+   - 固定安装到 `/Applications/Agent Island.app`；仅当 `/Applications` 不可写或用户明确指定时，才用 `~/Applications/Agent Island.app`。下文用 `<APP>` 指代这个最终路径，**路径含空格，所有命令都要加引号**。
+   - 若目标已存在：先校验 `CFBundleIdentifier` 为 `local.agent-island` 且含 `Contents/Resources/agent-island.install` 再替换（先确认旧进程已退出，不要强杀无关进程）；不是本应用则停止并告知用户。
+   - 执行 `ditto "<解压目录>/Agent Island.app" "<APP>"`，复制后再跑一次 `codesign --verify --deep --strict "<APP>"`。
+   - 复制完成后可按用户意愿清理临时解压目录，不要删除用户原始下载的 ZIP。
+4. **启动并判断真实状态（不要假设一定会弹出拦截）**：
+   - 执行 `open "<APP>"`（注：若终端运行在沙盒中 `open` 报权限错误如 `-10661`，先申请本机执行权限后再运行），等待 3 秒。
+   - 执行 `ps -axo command | grep '[N]otchIsland'` 检查进程的真实路径：
+     - **路径为 `<APP>/Contents/MacOS/NotchIsland` 且不含 `AppTranslocation`** → 成功，跳到第 6 步；
+     - **路径含 `AppTranslocation`** → 未放行，进入第 5 步；
+     - **没有进程** → 执行 `open 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security'` 打开“系统设置 → 隐私与安全性 → 安全性”（若无法自动打开，把手动路径发给用户：**苹果菜单 → 系统设置 → 隐私与安全性 → 滚动到底部“安全性”区域**），进入第 5 步。
+5. **处理 AppTranslocation 与隔离属性**：
+   - 成因：ZIP 下载文件带 `com.apple.quarantine` 隔离属性；未获 Gatekeeper 放行的带属性应用（尤其经由终端 `ditto` / `cp` 复制、未经过访达拖拽时）会被 macOS 从随机临时只读路径运行。**这由隔离属性触发，与放在哪个目录无关；仅用命令行把 App 移到 `/Applications` 不能消除它。**
+   - 先用 `xattr -p com.apple.quarantine "<APP>"` 确认属性是否存在（**唯一可靠的已清除验证标准是返回 `No such xattr`**）。
+   - **情况 A：系统设置里有“仍要打开”条目** → 请用户确认来源可信后点击并输入密码（或按指纹），回到第 4 步重测。
+   - **情况 B：系统设置里没有条目，或点完后仍从 `AppTranslocation` 运行** → 向用户说明：
+     > 应用已装在 `<APP>`，但系统因下载隔离属性仍让它从临时路径运行，确认来源可信并同意清除 `com.apple.quarantine` 隔离属性吗？
 
-**安全边界（必须遵守）：**
-- **禁止**使用 `sudo`、**禁止**移除隔离属性（如 `xattr -cr` / `xattr -dr`）、**禁止**关闭或绕过 Gatekeeper（如 `spctl`）。
-- **禁止**未经用户明确确认修改任何宿主 Agent 的配置文件或安装独立插件。
-- **禁止**覆盖不属于 Agent Island 的同名应用或未知文件。
+     用户明确同意后依次执行：
+     - `pkill -x NotchIsland || true`
+     - `xattr -dr com.apple.quarantine "<APP>"`
+     - `xattr -p com.apple.quarantine "<APP>"`（确认返回 `No such xattr`）
+     - `open "<APP>"`
+     - 回到第 4 步重测。
+   - 若界面出现临时隔离 / 移动应用弹窗：**先按第 4 步检查真实进程路径**，不要直接让用户移动 App。
 
-**执行步骤：**
-1. **检查环境**：确认是 macOS 14 或更高版本，确认 `uname -m` 架构与 ZIP 文件名（`arm64` / `x86_64`）一致。
-2. **解压与校验**：如果用户给的是 ZIP 文件，先解压到临时目录；确认内含 `Agent Island.app`，且 `plutil -extract CFBundleIdentifier raw "<app>/Contents/Info.plist"` 输出 `local.agent-island`，同时存在 `<app>/Contents/Resources/agent-island.install`；运行 `codesign --verify --deep --strict "<app>"` 校验签名。
-3. **复制到“应用程序”**：
-   - 目标路径默认使用当前用户的 `~/Applications/Agent Island.app`（不需要管理员密码）；若用户明确要求全局安装，再使用 `/Applications/Agent Island.app`。
-   - 如果目标位置已存在 `Agent Island.app`：先确认它是本应用（bundle ID 为 `local.agent-island` 且含 `Contents/Resources/agent-island.install`）。不是本应用则停止并告知用户；是旧版则先确认已退出（不要强杀），再同位置替换。
-   - 用 `ditto "<src>/Agent Island.app" "$HOME/Applications/Agent Island.app"` 复制，复制后再执行一次 `codesign --verify --deep --strict`。
-   - 若用户要求清理临时解压目录，可在确认复制完成后删除临时解压目录，不要删除用户原始下载的 ZIP。
-4. **触发拦截记录并打开系统设置**：
-   - 执行 `open "$HOME/Applications/Agent Island.app"`（触发 macOS 记录首次拦截；如果被拦截返回非零可忽略，继续下一步）。
-   - 执行 `open 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security'` 直接打开“系统设置 → 隐私与安全性 → 安全性”。
-   - *提示*：如果你的终端运行在沙盒中，`open` 可能会因权限被拦截（如 `-10661`），请申请一次本机执行权限后再运行该命令。
-   - 如果命令仍无法打开，把手动路径发给用户：**苹果菜单 → 系统设置 → 隐私与安全性 → 滚动到底部“安全性”区域**。
-5. **暂停并等待用户放行**：明确告诉用户：
-   > 我已把 Agent Island 放到 `~/Applications` 并打开了“系统设置 → 隐私与安全性 → 安全性”。确认来源可信后，请在关于 Agent Island 的提示旁点 **“仍要打开”** 并输入密码（或按指纹）。完成后告诉我，我再帮你确认是否已启动。
-6. **确认启动与下一步**：用户回复已完成放行后，再检查进程/窗口或再次执行 `open "$HOME/Applications/Agent Island.app"`。启动成功后提醒用户：菜单栏会出现胶囊图标，点开 → **管理 Agent** 即可按需接入；如果用户使用 DSH、豆包工作或 WorkBuddy，告知需要另外下载对应独立插件 ZIP。
+### 完成标准（三条全部满足才算成功）
+1. 进程路径指向 `<APP>/Contents/MacOS/NotchIsland`，不含 `AppTranslocation`；
+2. 无临时隔离或安装位置警告弹窗；
+3. 菜单栏出现胶囊图标。
 
-### 方式二：手动安装
-
-1. 解压主 ZIP，把 `Agent Island.app` 拖进 `/Applications`（或当前用户的 `~/Applications`，无需管理员密码）。不要从下载目录或临时目录直接运行。
-2. 从“应用程序”打开 `Agent Island.app`。若 macOS 因未公证拦截首次打开：先确认下载来源可信，再打开 **苹果菜单 → 系统设置 → 隐私与安全性 → 滚动到底部“安全性”区域**，找到关于 Agent Island 的提示，点 **“仍要打开”** 并输入密码确认。
-3. 启动后，菜单栏会出现胶囊图标（没有任务时也会显示）。
-
-> 若看到“请先把 Agent Island 移到‘应用程序’”或 `AppTranslocation` 提示，这是**安装位置问题**，不是安全拦截：退出临时副本，把 App 放进“应用程序”再重新打开即可。
+满足后提醒用户：点击胶囊图标 → **管理 Agent** 按需接入；若使用 DSH、豆包工作或 WorkBuddy，需另外下载对应独立插件 ZIP。
 
 ---
 
@@ -64,7 +70,7 @@
 ## 升级
 
 1. 在菜单中点“退出 Agent Island”。
-2. 用新版 `Agent Island.app` 替换同一位置（如 `~/Applications/Agent Island.app` 或 `/Applications/Agent Island.app`）的旧包。
+2. 用新版 `Agent Island.app` 替换同一位置（默认 `/Applications/Agent Island.app`）的旧包。
 3. 重新打开应用。宿主配置、安装收据与备份保留，探针链接继续可用。独立插件按各自包内 `INSTALL.md` 更新。
 
 ---
@@ -80,7 +86,7 @@
 
 ## 已知限制
 
-- 仅使用系统 `codesign` 做临时签名（ad-hoc），未做开发者签名或公证；首次打开仍需用户本人在“隐私与安全性”手动点“仍要打开”。
+- 仅使用系统 `codesign` 做临时签名（ad-hoc），未做开发者签名或公证；首次打开仍需用户手动放行，或在确认来源可信并同意后清除 `com.apple.quarantine` 隔离属性。
 - 仅支持 macOS 14+ 与对应架构（`arm64` / `x86_64`）；运行时不联网、无轮询、无遥测、不采集对话正文。
 - 豆包工作、WorkBuddy 与 DSH 0.4 的真实客户端加载及部分审批事件仍在持续实机验证中，详见仓库 `docs/validation.md`。
 - 维护者本地打包命令：`sh ./package.sh`（产物与 `.sha256` 输出到 `build/`）。

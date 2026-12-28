@@ -82,10 +82,11 @@ cmp -s Resources/AgentIcons/workbuddy.svg "$app/Contents/Resources/AgentIcons/wo
 for absent in integrations/dsh-agent-island integrations/doubao-agent-island integrations/workbuddy-agent-island; do
     [ ! -e "$app/Contents/Resources/$absent" ] || fail "Main app must not bundle external plugin: $absent"
 done
-for section in 首次安装 方式一 方式二 升级 移除 已知限制; do
+for section in 首次安装 安全边界 执行步骤 完成标准 升级 移除 已知限制; do
     grep -q "$section" "$extract/INSTALL.md" || fail "INSTALL.md missing section: $section"
 done
-for needle in 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security' '隐私与安全性' '仍要打开' 'AppTranslocation' '~/Applications' '禁止'; do
+if grep -Eq '方式一|方式二|手动安装' "$extract/INSTALL.md"; then fail 'INSTALL.md must stay a single-path agent runbook'; fi
+for needle in '/Applications/Agent Island.app' 'com.apple.quarantine' 'No such xattr' 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security' '隐私与安全性' '仍要打开' 'AppTranslocation' '禁止'; do
     grep -q "$needle" "$extract/INSTALL.md" || fail "INSTALL.md missing: $needle"
 done
 case "$(lipo -archs "$app/Contents/MacOS/NotchIsland" 2>/dev/null)" in *"$arch"*) :;; *) fail "Package binary does not match host architecture $arch";; esac

@@ -6,7 +6,7 @@ private struct FakeRunningApp {
     let aliases: Set<String>
 }
 
-private func makeFakeHostApp(_ path: String, bundleID: String, executable: String) throws -> URL {
+private func makeFakeHostApp(_ path: String, bundleID: String, executable: String, spawnable: Bool = false) throws -> URL {
     let fm = FileManager.default
     let macos = path + "/Contents/MacOS"
     try fm.createDirectory(atPath: macos, withIntermediateDirectories: true)
@@ -21,14 +21,37 @@ private func makeFakeHostApp(_ path: String, bundleID: String, executable: Strin
     """
     try Data(plist.utf8).write(to: URL(fileURLWithPath: path + "/Contents/Info.plist"))
     let binary = macos + "/" + executable
-    try fm.copyItem(atPath: "/bin/sleep", toPath: binary)
-    precondition(chmod(binary, 0o755) == 0)
+    if spawnable {
+        // Compile a tiny native binary and ad-hoc sign the bundle so macOS does not
+        // reject a copied Apple system binary as a damaged app.
+        let cc = Process()
+        cc.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        cc.arguments = ["-x", "c", "-", "-o", binary]
+        let input = Pipe()
+        cc.standardInput = input
+        try cc.run()
+        let source = Data("#include <unistd.h>\nint main(void){sleep(30);return 0;}\n".utf8)
+        input.fileHandleForWriting.write(source)
+        input.fileHandleForWriting.closeFile()
+        cc.waitUntilExit()
+        precondition(cc.terminationStatus == 0, "failed to compile fake host test binary")
+
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", path]
+        try sign.run()
+        sign.waitUntilExit()
+        precondition(sign.terminationStatus == 0, "failed to ad-hoc sign fake host app bundle")
+    } else {
+        try Data("#!/bin/sh\n".utf8).write(to: URL(fileURLWithPath: binary))
+        precondition(chmod(binary, 0o755) == 0)
+    }
     return URL(fileURLWithPath: path)
 }
 
 func testFocusHostIdentity() throws {
     let root = home + "/focus-hosts"
-    let app = try makeFakeHostApp(root + "/DoubaoWork.app", bundleID: "test.doubao.work", executable: "DoubaoWork")
+    let app = try makeFakeHostApp(root + "/DoubaoWork.app", bundleID: "test.doubao.work", executable: "DoubaoWork", spawnable: true)
     let mainBinary = app.path + "/Contents/MacOS/DoubaoWork"
     let mainIdentity = appHostIdentity(forExecutablePath: mainBinary)
     check(mainIdentity.host, "test.doubao.work")
@@ -53,7 +76,7 @@ func testFocusHostIdentity() throws {
     // Spawn the fake host briefly so terminalInfo exercises real process path discovery.
     let process = Process()
     process.executableURL = URL(fileURLWithPath: mainBinary)
-    process.arguments = ["30"]
+    process.arguments = []
     try process.run()
     defer { process.terminate(); process.waitUntilExit() }
     check(terminalInfo(from: process.processIdentifier).host, "test.doubao.work")

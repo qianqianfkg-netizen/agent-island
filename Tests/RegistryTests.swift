@@ -93,15 +93,16 @@ func testProbeAndAttach() throws {
     let translocated = try makeFakeIslandApp(root + "/AppTranslocation/ABC/Agent Island.app", helper: "#!/bin/sh\n")
     if case .wrongLocation(let message) = probe.inspect(app: translocated) {
         precondition(message.contains("AppTranslocation") || message.contains("临时"))
-        precondition(message.contains("不是安全拦截"))
+        precondition(message.contains("com.apple.quarantine"))
     } else { fatalError("AppTranslocation accepted") }
 
     check(probe.installIssue(app: downloads), .unstable(downloads.standardizedFileURL.path))
     check(probe.installIssue(app: translocated), .translocated)
     if let guide = probe.launchGuidance(app: translocated, isBundle: true, isTest: false) {
-        precondition(guide.title.contains("应用程序"))
+        precondition(guide.title.contains("临时隔离"))
         precondition(guide.message.contains("AppTranslocation"))
-        precondition(guide.message.contains("不是安全拦截"))
+        precondition(guide.message.contains("com.apple.quarantine"))
+        precondition(guide.message.contains("INSTALL.md"))
         precondition(guide.message.contains("/Applications"))
         precondition(guide.message.contains("~/Applications"))
         precondition(guide.message.contains("隐私与安全性"))
@@ -110,8 +111,9 @@ func testProbeAndAttach() throws {
         precondition(guide.openPrivacyTitle.contains("隐私与安全性"))
     } else { fatalError("missing install guidance") }
     if let guide = probe.launchGuidance(app: downloads, isBundle: true, isTest: false) {
+        precondition(guide.title.contains("应用程序"))
         precondition(guide.message.contains("下载或临时目录"))
-        precondition(guide.message.contains("不是安全拦截"))
+        precondition(guide.message.contains("/Applications"))
     } else { fatalError("missing download guidance") }
     precondition(probe.launchGuidance(app: translocated, isBundle: false, isTest: false) == nil)
     precondition(probe.launchGuidance(app: translocated, isBundle: true, isTest: true) == nil)

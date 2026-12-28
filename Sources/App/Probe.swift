@@ -51,7 +51,7 @@ struct Probe {
         guard let issue = installIssue(app: app) else { return nil }
         switch issue {
         case .translocated:
-            return "检测到 Agent Island 正从系统临时隔离位置（App Translocation）运行，未创建或修改探针。这是安装位置问题，不是安全拦截。请退出应用，将 Agent Island.app 拖到“应用程序”文件夹（/Applications）或 ~/Applications，再从那里重新打开并接入。"
+            return "检测到 Agent Island 正从系统临时隔离位置（AppTranslocation）运行，未创建或修改探针。这通常由下载隔离属性 com.apple.quarantine 触发：若尚未放入“应用程序”，请用访达将 Agent Island.app 拖到 /Applications（或 ~/Applications）；若已在 /Applications，确认来源可信后请按 INSTALL.md 清除 com.apple.quarantine 隔离属性，再重新打开并接入。"
         case .unstable(let raw):
             return "Agent Island 当前位于 \(raw)，不是稳定应用目录。请退出应用，将 Agent Island.app 拖到“应用程序”文件夹（/Applications）或 ~/Applications 后重新打开，再接入 Agent；不会从临时或解压目录创建指向临时应用的探针。"
         }
