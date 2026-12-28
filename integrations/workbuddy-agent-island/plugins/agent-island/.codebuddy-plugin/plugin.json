@@ -1,6 +1,6 @@
 {
   "name": "agent-island",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Agent Island passive status hooks for WorkBuddy. Sends only bounded status metadata to the local Unix socket; never blocks or prints.",
   "license": "MIT"
 }

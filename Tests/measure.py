@@ -1,63 +1,82 @@
 """Exercise debug-only functional output and release performance in isolated temporary HOMEs.
 
-Debug build: real generated shell handlers + packaged DSH plugin -> counts / DSH empty session.
-Release bundle: real generated shell activity + external CPU/RSS sampling (no DEBUG output wait).
-Every wait is bounded and every child process is terminated in finally.
+Debug build: real native probe + standalone DSH plugin -> counts / DSH empty session.
+Release bundle: real probe activity + external CPU/RSS sampling (no DEBUG output wait).
+Every wait is bounded and every child process is terminated in finally. Events are sent
+through the real probe synchronously (no detached shell child left running), avoiding
+activity-not-finished races before the idle samples.
 """
 import contextlib, ctypes, json, os, pathlib, secrets, select, shlex, shutil, subprocess, tempfile, time
 
 
 @contextlib.contextmanager
 def short_temp_home():
-    # Keep HOME short enough for macOS sockaddr_un (< 104 bytes) even when TMPDIR
-    # itself is a deep sandbox directory. Prefer /tmp, then shrink the name under TMPDIR.
-    suffix = '/.notch-island/run/island.sock'
-    candidates = []
-    for base in ('/tmp', '/private/tmp', tempfile.gettempdir()):
-        if base and base not in candidates and os.path.isdir(base):
-            candidates.append(base)
-    alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
-    path = None
-    for base in candidates:
-        budget = 103 - len(base) - 1 - len(suffix)
-        if budget < 1:
+    # Keep HOME in an isolated temp dir (no path-length limit for ordinary files) and
+    # allocate a separate short Unix Socket path under sockaddr_un's 104-byte limit,
+    # even when the sandbox TMPDIR itself is deep (/private/var/folders/.../adp-verify...).
+    home = None
+    for base in [os.environ.get('TMPDIR', '').rstrip('/'), '/tmp', '/private/tmp']:
+        if not base or not os.path.isdir(base):
             continue
-        blocked = False
-        for length in range(min(budget, 8), 0, -1):
-            if blocked:
-                break
-            for _ in range(50):
-                candidate = os.path.join(base, ''.join(secrets.choice(alphabet) for _ in range(length)))
-                try:
-                    os.mkdir(candidate, 0o700)
-                except FileExistsError:
-                    continue
-                except OSError:
-                    blocked = True
-                    break
-                if len(os.path.join(candidate, suffix)) >= 104:
-                    os.rmdir(candidate)
-                    continue
-                path = candidate
-                break
-            if path:
-                break
-        if path:
+        try:
+            home = tempfile.mkdtemp(prefix='island-home.', dir=base)
+        except OSError:
+            continue
+        break
+    if home is None:
+        raise SystemExit('could not create an isolated temporary HOME')
+    token = os.urandom(4).hex()
+    sock = None
+    for base in [os.environ.get('TMPDIR', '').rstrip('/'), '/tmp', '/private/tmp']:
+        if not base or not os.path.isdir(base):
+            continue
+        candidates = []
+        if base.startswith('/private/') and os.path.isdir(base[8:]):
+            candidates.append(base[8:])
+        candidates.append(base)
+        for short_base in candidates:
+            candidate = os.path.join(short_base, 'is.' + token + '.sock')
+            if len(candidate) >= 104:
+                continue
+            try:
+                fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except OSError:
+                continue
+            os.close(fd)
+            os.unlink(candidate)
+            sock = candidate
             break
-    if path is None:
-        raise SystemExit('could not create a short temporary HOME for the isolated socket')
+        if sock:
+            break
+    if sock is None:
+        shutil.rmtree(home, ignore_errors=True)
+        raise SystemExit('could not create a short temporary Socket path for isolation')
     try:
-        yield path
+        yield home, sock
     finally:
-        shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(home, ignore_errors=True)
+        for leftover in (sock, sock + '.lock'):
+            try:
+                os.unlink(leftover)
+            except OSError:
+                pass
 
 root = pathlib.Path(__file__).resolve().parent.parent
-bundle = root / 'build/Agent Island.app/Contents'
-if not bundle.is_dir():
+built_app = root / 'build/Agent Island.app'
+if not built_app.is_dir():
     raise SystemExit('Missing build/Agent Island.app; run ./install.sh build first')
-bundle_cli = bundle / 'MacOS/NotchIsland'
 
 flags = shlex.split(os.environ.get('SWIFTPM_FLAGS', ''))
+
+
+def installed_app(home):
+    """Copy the built bundle into isolated ~/Applications so CLI probe validation is realistic."""
+    dest = pathlib.Path(home) / 'Applications/Agent Island.app'
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['/usr/bin/ditto', str(built_app), str(dest)], check=True, timeout=30)
+    return dest
+
 
 
 def build_debug():
@@ -85,11 +104,6 @@ def build_debug():
                         '-module-name', 'NotchIsland', '-I', str(out), '-L', str(out), '-lShared',
                         *app, '-o', str(out / 'NotchIsland')], cwd=root, check=True, timeout=180)
         return out / 'NotchIsland'
-
-
-debug_bin = build_debug()
-if not debug_bin.is_file():
-    raise SystemExit(f'Missing debug binary: {debug_bin}')
 
 
 def stop(proc):
@@ -141,24 +155,29 @@ def wait_socket(path, timeout=3.0):
 
 
 def prepare_home(home, env):
+    app = installed_app(home)
+    contents = app / 'Contents'
+    app_cli = contents / 'MacOS/NotchIsland'
+    subprocess.run([str(app_cli), '--connect', 'antigravity'], env=env, capture_output=True, text=True, timeout=10, check=True)
     link = pathlib.Path(home) / '.notch-island/bin/notch-island-hook'
-    link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(bundle / 'Helpers/notch-island-hook')
-    result = subprocess.run([str(bundle_cli), '--connect', 'antigravity'], env=env, capture_output=True, text=True, timeout=10, check=True)
+    assert link.is_symlink() and link.exists() and os.access(link, os.X_OK), 'CLI did not create the native probe'
     config = json.loads((pathlib.Path(home) / '.gemini/config/hooks.json').read_text())['agent-island']
+    assert 'notch-island-hook' in json.dumps(config), 'generated hook config missing probe command'
 
     def emit(event, payload=None):
-        group = config[event][0]
-        cmd = group.get('hooks', [group])[0]['command']
         data = payload or dict(conversationId='demo', workspacePaths=['/tmp/demo'],
                                toolCall=dict(id='a', name='ask_question'))
-        result = subprocess.run(['/bin/sh', '-c', cmd], input=json.dumps(data).encode(), env=env,
-                                capture_output=True, timeout=3, check=True)
+        # Invoke the real probe synchronously; subprocess.run waits for it to exit, so no
+        # detached helper can reorder events or still be active around sampling.
+        result = subprocess.run([str(link), '--agent', 'antigravity', '--event', event],
+                                input=json.dumps(data).encode(), env=env,
+                                capture_output=True, timeout=5, check=True)
         assert not result.stdout and not result.stderr
+        time.sleep(0.02)
         return link
 
     def script_for(id, actions, keep_alive=False):
-        module = (bundle / 'Resources/integrations/dsh-agent-island/index.js').as_uri()
+        module = (root / 'integrations/dsh-agent-island/index.js').as_uri()
         tail = ("console.log('ready');\n"
                 "process.stdin.resume();\n"
                 "await new Promise(resolve=>process.stdin.once('end', resolve));\n"
@@ -203,11 +222,14 @@ def stop_dsh(proc):
 
 
 def debug_functional():
-    with short_temp_home() as home:
-        env = dict(os.environ, HOME=home, ISLAND_TEST='1', DSH_PROFILE='desktop')
-        env.pop('NOTCH_ISLAND_SOCKET', None)
+    debug_bin = build_debug()
+    if not debug_bin.is_file():
+        raise SystemExit(f'Missing debug binary: {debug_bin}')
+    with short_temp_home() as (home, sock_path):
+        env = dict(os.environ, HOME=home, ISLAND_TEST='1', DSH_PROFILE='desktop',
+                   NOTCH_ISLAND_SOCKET=sock_path)
         emit, dsh, start_dsh, link = prepare_home(home, env)
-        sock = pathlib.Path(home) / '.notch-island/run/island.sock'
+        sock = pathlib.Path(sock_path)
         app = subprocess.Popen([str(debug_bin), '--measure'], env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         lines = Lines(app)
@@ -288,11 +310,12 @@ def proc_stats(pid):
 
 
 def release_performance():
-    with short_temp_home() as home:
-        env = dict(os.environ, HOME=home, ISLAND_TEST='1', DSH_PROFILE='desktop')
-        env.pop('NOTCH_ISLAND_SOCKET', None)
+    with short_temp_home() as (home, sock_path):
+        env = dict(os.environ, HOME=home, ISLAND_TEST='1', DSH_PROFILE='desktop',
+                   NOTCH_ISLAND_SOCKET=sock_path)
         emit, _, _, link = prepare_home(home, env)
-        sock = pathlib.Path(home) / '.notch-island/run/island.sock'
+        bundle_cli = installed_app(home) / 'Contents/MacOS/NotchIsland'
+        sock = pathlib.Path(sock_path)
         # Release binary has no DEBUG --measure output; sample it externally instead.
         app = subprocess.Popen([str(bundle_cli)], env=env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -302,6 +325,8 @@ def release_performance():
             emit('PreInvocation')
             subprocess.run([str(link), '--agent', 'antigravity', '--event', 'session_end'],
                            env=env, input=b'{"conversationId":"demo"}', capture_output=True, timeout=3, check=True)
+            # The probe process has exited and session_end was delivered synchronously;
+            # give the main queue a bounded grace period before the idle CPU sample.
             time.sleep(0.5)
             cpu0, _, _ = proc_stats(app.pid)
             time.sleep(4.0)

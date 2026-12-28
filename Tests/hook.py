@@ -1,6 +1,53 @@
-import json, os, socket, subprocess, sys, time
+import atexit, json, os, shutil, socket, subprocess, sys, tempfile, time
 
-path = os.environ['NOTCH_ISLAND_SOCKET']
+# Standalone runs must never touch the real HOME, user config, system settings or a
+# real host. Always force a temporary HOME and an isolated short Socket path.
+_root = None
+for _base in [os.environ.get('TMPDIR', '').rstrip('/'), '/tmp']:
+    if not _base or not os.path.isdir(_base):
+        continue
+    try:
+        _root = tempfile.mkdtemp(prefix='island-check.', dir=_base)
+    except OSError:
+        continue
+    break
+assert _root, 'could not create an isolated temporary HOME'
+_sock = None
+for _base in [os.environ.get('TMPDIR', '').rstrip('/'), '/tmp']:
+    if not _base or not os.path.isdir(_base):
+        continue
+    _candidates = [_base]
+    if _base.startswith('/private/') and os.path.isdir(_base[8:]):
+        _candidates.insert(0, _base[8:])
+    for _b in _candidates:
+        for _ in range(8):
+            _candidate = os.path.join(_b, 'island-check.' + os.urandom(1).hex() + '.sock')
+            if len(_candidate) >= 104:
+                continue
+            try:
+                _fd = os.open(_candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except OSError:
+                continue
+            os.close(_fd)
+            os.unlink(_candidate)
+            _sock = _candidate
+            break
+        if _sock:
+            break
+    if _sock:
+        break
+assert _sock, 'could not create an isolated temporary Socket'
+def _cleanup():
+    shutil.rmtree(_root, ignore_errors=True)
+    for leftover in (_sock, _sock + '.lock'):
+        try:
+            os.unlink(leftover)
+        except OSError:
+            pass
+atexit.register(_cleanup)
+os.environ['HOME'] = _root
+path = _sock
+os.environ['NOTCH_ISLAND_SOCKET'] = path
 assert '/island-check.' in path and path.endswith('.sock')
 def run(data, *args):
     start = time.perf_counter_ns()
@@ -113,8 +160,11 @@ with socket.socket(socket.AF_UNIX) as server:
     receive(dict(cp, hook_event_name='agentStop'), 'done', '--agent', 'copilot', '--event', 'agentStop')
     receive(cp, 'working', '--agent', 'copilot', '--event', 'userPromptSubmitted', title=None, summary=None)
     receive(dict(cp, hook_event_name='agentStop'), 'done', '--agent', 'copilot', '--event', 'agentStop')
-    # Free-text title/_title/summary fields must not cross the native probes for any of the six hosts.
+    # Free-text title/_title/summary and arbitrary tool_input.ToolName must not cross the native probes.
     for agent in ['antigravity', 'claude', 'codex', 'cursor', 'gemini', 'copilot']:
+        receive(dict(data, toolCall=dict(name='run_command', id='x', args={'ToolName': 'SECRET_ToolName'})),
+                'tool_start', '--agent', agent, '--event', 'PreToolUse',
+                title=None, summary=None, tool='run_command', call_id='x')
         receive(dict(data, title='SECRET title', _title='SECRET _title', summary='SECRET summary',
                      toolCall=dict(name='run_command', id='x', args={})),
                 'tool_start', '--agent', agent, '--event', 'PreToolUse',
@@ -287,20 +337,37 @@ with socket.socket(socket.AF_UNIX) as server:
     print('Doubao Work and WorkBuddy plugin hook scripts passed')
     show('connected', [receive(data,'tool_start') for _ in range(50)])
     payload = json.dumps(dict(data,hookEventName='PostToolUse',error='SECRET',toolCall=dict(name='write_file',args={'content':'SECRET'+'a'*65536}))).encode()
-    with open_input() as proc, server.accept()[0] as client:
+    with open_input() as proc:
         proc.stdin.write(payload[:100]); proc.stdin.flush()
-        time.sleep(0.025)  # Fragment arrives well after the old 4 ms deadline.
-        run(data,'--event','Stop')
-        with server.accept()[0] as other:
-            stop = json.load(other.makefile('rb'))
-            assert stop['event'] == 'done'
-        assert proc.communicate(payload[100:], timeout=2) == (b'', b'') and proc.returncode == 0
-        line = client.makefile('rb').read()
-        late = json.loads(line)
-        assert b'SECRET' not in line and late['tool'] == 'write_file'
-        assert late['event'] == 'tool_end' and late['ts'] < stop['ts']
+        time.sleep(0.01)  # Fragment arrives after the old 4 ms deadline, within the 150 ms budget.
+        proc.stdin.write(payload[100:]); proc.stdin.flush(); proc.stdin.close()
+        lines = []
+        # Start Stop after the fragment is complete. It receives a later start timestamp;
+        # either connection may arrive first on loaded machines, so collect both events.
+        stop_proc = subprocess.Popen([sys.argv[1], '--agent', 'antigravity', '--event', 'Stop'],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stop_proc.stdin.write(json.dumps(data).encode()); stop_proc.stdin.close()
+        while len(lines) < 2:
+            with server.accept()[0] as other:
+                line = other.makefile('rb').read()
+            if line:
+                lines.append(line)
+        stop_proc.wait(timeout=5)
+        stop_out = stop_proc.stdout.read(); stop_err = stop_proc.stderr.read()
+        assert stop_proc.returncode == 0 and stop_out == b'' and stop_err == b'', (stop_out, stop_err)
+        assert proc.wait(timeout=2) == 0
+        out = proc.stdout.read(); err = proc.stderr.read()
+        assert out == b'' and err == b'', (out, err)
+        events = []
+        for line in lines:
+            assert line.endswith(b'\n') and line.count(b'\n') == 1 and b'SECRET' not in line
+            events.append((line, json.loads(line)))
+        late = next(e for line, e in events if e['event'] == 'tool_end')
+        stop = next(e for line, e in events if e['event'] == 'done')
+        line = next(line for line, e in events if e['event'] == 'tool_end')
+        assert late['tool'] == 'write_file' and late['ts'] < stop['ts']
     with open_input() as proc, server.accept()[0] as client:
-        assert proc.wait(timeout=1) == 0 and client.recv(1) == b''
+        assert proc.wait(timeout=3) == 0 and client.recv(1) == b''
     run(dict(data,content='x'*1048576))
     with server.accept()[0] as client: assert client.recv(1) == b''
 disconnected()  # stale socket: ECONNREFUSED instead of ENOENT

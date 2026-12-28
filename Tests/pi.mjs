@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import extension from '../integrations/pi/agent-island.js'
 
 const path = process.env.NOTCH_ISLAND_SOCKET
-assert(path?.includes('/island-check.') && path.endsWith('.sock'))
+assert(path?.includes('/ic.') && path.endsWith('.sock'))
 process.env.NOTCH_ISLAND_HOOK = process.argv[2]
 delete process.env.__CFBundleIdentifier
 process.env.TERM_PROGRAM = 'Apple_Terminal'

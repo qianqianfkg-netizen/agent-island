@@ -20,12 +20,12 @@
 </head>
 <body>
 <h1>Agent Island 首次安装指南</h1>
-<p class="lead">本页随 ZIP 离线提供，不联网、不运行脚本。ZIP 根还直接提供可双击的 <code>安装助手.command</code>、<code>打开隐私与安全性.command</code> 与 <code>打开隐私与安全性.webloc</code>，无需先打开可能被拦截的 App。安全拦截只在确认来源可信后由你手动处理。</p>
+<p class="lead">本页随主 ZIP 离线提供，不联网、不运行脚本。ZIP 根还直接提供可双击的 <code>安装助手.command</code>、<code>打开隐私与安全性.command</code> 与 <code>打开隐私与安全性.webloc</code>，无需先打开可能被拦截的 App。安全拦截只在确认来源可信后由你手动处理。</p>
 
 <h2>1. 先放入“应用程序”</h2>
 <ol>
-  <li>解压 ZIP，不要直接从下载目录、解压目录或临时目录运行。</li>
-  <li><strong>推荐：</strong>双击 ZIP 根的 <code>安装助手.command</code>。它会把 <code>Agent Island.app</code> 复制到当前用户的 <code>~/Applications</code>（不覆盖非本应用的已有文件），然后尝试首次打开并<strong>直接打开“系统设置 → 隐私与安全性”</strong>，同时打印手动兜底路径。无需先放行另一个未公证安装器。</li>
+  <li>解压主 ZIP，不要直接从下载目录、解压目录或临时目录运行。</li>
+  <li><strong>推荐：</strong>双击 ZIP 根的 <code>安装助手.command</code>。它会把 <code>Agent Island.app</code> 复制到当前用户的 <code>~/Applications</code>（仅覆盖带本应用安装标记且同 bundle ID 的旧版本；不覆盖无关文件或同 ID 未知包），校验签名后尝试首次打开并<strong>直接打开“系统设置 → 隐私与安全性”</strong>，同时打印手动兜底路径。无需先放行另一个未公证安装器。</li>
   <li>也可以手动把 <code>Agent Island.app</code> 拖到“应用程序”（<code>/Applications</code>）；没有管理员权限时可拖到当前用户的 <code>~/Applications</code>。</li>
   <li>如果已经打开过：先退出那个临时副本，再从“应用程序”重新打开。</li>
 </ol>
@@ -44,19 +44,24 @@
 <h2>3. 打开后接入 Agent</h2>
 <ol>
   <li>菜单栏出现胶囊图标（没有任务时也会显示）。点击图标 → “管理 Agent”。</li>
-  <li>选择已安装的 Agent，点“一键接入…”，阅读配置路径与备份说明后点“确认”。取消或未确认不会修改宿主配置。</li>
-  <li>首次接入时应用会按需创建 <code>~/.notch-island/bin/notch-island-hook</code>，并备份原配置；不需要终端。</li>
+  <li>选择已安装的普通 Agent，点“一键接入…”，阅读配置路径与备份说明后点“确认”。取消或未确认不会修改宿主配置。</li>
+  <li>首次接入时应用会按需创建 <code>~/.notch-island/bin/notch-island-hook</code>，失败会回滚新建探针；已接入但探针丢失时菜单“安装/修复原生探针…”或再次 CLI 接入可修复且不改宿主配置。断开普通 Agent 不会自动删除共享探针。</li>
   <li><strong>Codex</strong>：接入后还需在 Codex CLI 执行 <code>/hooks</code>，或在桌面端打开 设置 &gt; Hooks 允许。</li>
-  <li><strong>DSH</strong>：在菜单“管理 Agent → DSH → 安装/更新 DSH 插件…”中确认后，应用会先校验稳定位置与随包插件完整性、备份现有 DSH 配置（已有备份不覆盖），再显示结果；可直接点“在 Finder 中显示插件”或“复制插件路径”，并在 DSH 桌面插件管理器选择“添加插件 → 本地目录”选中该完整目录确认。已有同名插件时会提示版本与更新步骤，不会自动覆盖；未安装 DSH 时不会创建配置或误报成功。支持 DSH 0.3.x 与 0.4.x（含 rc，已验证 0.3.0-rc.1、0.3.0-rc.5、0.4.0-rc.1），不支持 0.2.2-rc.5 与 0.5 及以上。应用不会直接写入或改写 DSH 配置。</li>
-  <li><strong>豆包工作</strong>：在菜单“管理 Agent → 豆包工作 → 准备豆包工作插件…”确认后，应用只校验随包个人插件、预览配置、备份旧导出包并导出目录与 ZIP；请在独立豆包工作客户端（<code>DoubaoWork.app</code>）的“插件·技能·伙伴 → 插件 → 添加/上传插件”上传个人 ZIP 并启用。应用不登录或上传账号、不改写豆包工作配置；导出不代表已接入。Hooks 仅支持个人插件，事件为 <code>UserPromptSubmit/PreToolUse/PostToolUse/Stop</code>。</li>
-  <li><strong>WorkBuddy</strong>：在菜单“管理 Agent → WorkBuddy → 准备 WorkBuddy 插件…”确认后，应用只校验随包本地插件市场、预览配置、备份旧导出包并导出目录与 ZIP；请在 WorkBuddy 桌面端（5.3.5+ 支持扩展插件 Hook）插件页面添加本地插件市场并安装启用 <code>agent-island</code>，或按导出结果提示自行执行 WorkBuddy Code CLI（v1.16.0+）的本地市场安装命令。应用不改写 WorkBuddy 配置；导出不代表已接入。</li>
+  <li><strong>独立插件（DSH / 豆包工作 / WorkBuddy）</strong>：三者不再随主应用分发，请按需单独获取 <code>dsh-agent-island.zip</code>、<code>doubao-agent-island.zip</code>、<code>workbuddy-agent-island.zip</code>（均带 <code>INSTALL.md</code> 与 <code>.sha256</code>，版本 1.1.0 区别旧 1.0.0）。在菜单“管理 Agent → 原生探针”可按需安装/修复或显式移除探针，即使只使用外置插件也可用；旧 CLI 对这三个名字只给出友好外置步骤提示并标记跳过，不导出、不虚报成功，也不删除旧导出目录/备份。
+    <ul>
+      <li><strong>DSH</strong>：插件直接连接本机 Socket，不需要原生探针。按包内 <code>INSTALL.md</code> 解压后在 DSH 桌面插件管理器选择本地目录并确认/授权，再重启 DSH。支持 DSH 0.3.x/0.4.x（含 rc，不支持 0.2.2-rc.5 与 0.5+）；真实 DSH 0.4 尚未实机验证。</li>
+      <li><strong>豆包工作</strong>：先按需在菜单安装原生探针并保持应用运行，再按包内 <code>INSTALL.md</code> 在独立豆包工作客户端（<code>DoubaoWork.app</code>）“插件·技能·伙伴 → 插件 → 添加/上传插件”上传个人 ZIP 并由你本人授权启用；应用不登录/上传账号、不改写或清理旧导出目录与备份。</li>
+      <li><strong>WorkBuddy</strong>：先按需安装原生探针，再按包内 <code>INSTALL.md</code> 解压保留隐藏目录 <code>.codebuddy-plugin</code>，在 WorkBuddy 插件页面添加本地插件市场并安装启用 <code>agent-island</code>，或由你自行执行说明中的 WorkBuddy Code CLI 本地市场命令；真实桌面端尚未实机验证。</li>
+    </ul>
+  </li>
+  <li><strong>图标</strong>：豆包工作与 WorkBuddy 使用官方彩色 App 图标（优先本机 <code>NSWorkspace</code> 按运行宿主/bundle ID/安装路径读取，未安装时用随包内置的官方静态图兜底，来源见随包 <code>AgentIcons/SOURCES.md</code>；产品不联网）。</li>
 </ol>
 
 <h2>4. 升级与移除</h2>
 <ul>
-  <li><strong>升级：</strong>退出 Agent Island，用新版 <code>Agent Island.app</code> 替换同一位置（如 <code>/Applications/Agent Island.app</code>），再重新打开；宿主配置、安装收据与备份保留。</li>
-  <li><strong>移除：</strong>先在菜单中对已接入的 Agent 点“断开接入…”并确认，再退出应用，把 <code>Agent Island.app</code> 移到废纸篓。DSH、豆包工作与 WorkBuddy 请在各自插件管理中停用/移除 <code>agent-island</code>；Agent Island 的断开/卸载只清理自己导出的插件包并保留备份。</li>
+  <li><strong>升级：</strong>退出 Agent Island，用新版 <code>Agent Island.app</code> 替换同一位置（如 <code>/Applications/Agent Island.app</code>），再重新打开；宿主配置、安装收据与备份保留，探针继续可用。独立插件按各自包内 <code>INSTALL.md</code> 在宿主插件管理中更新。</li>
+  <li><strong>移除：</strong>先在菜单中对已接入的普通 Agent 点“断开接入…”并确认，再退出应用，把 <code>Agent Island.app</code> 移到废纸篓。如需清理探针，使用菜单“管理 Agent → 移除原生探针…”显式确认；断开普通 Agent 不会误删外置插件仍依赖的探针。DSH、豆包工作与 WorkBuddy 请在各自插件管理中停用/移除 <code>agent-island</code>；应用与卸载脚本不删除 DSH 配置、旧导出目录、未知文件或备份。</li>
 </ul>
-<p class="muted">豆包工作与 WorkBuddy 的真实客户端、插件上传/本地市场安装与审批事件尚未在本机实机验证；接口来源与限制见随包 <code>INSTALL.md</code> 的“已知限制”与 <code>docs/validation.md</code>。更多说明见随包 <code>INSTALL.md</code> 与应用内 <code>Contents/Resources/installation.md</code>。</p>
+<p class="muted">豆包工作与 WorkBuddy 的真实客户端、插件上传/本地市场安装与审批事件尚未在本机实机验证；真实宿主 App 图标读取路径已实现并验证内置官方备用图，未实测真实宿主图标画面；接口来源、图标来源与限制见随包 <code>INSTALL.md</code> 的“已知限制”与 <code>docs/validation.md</code>。更多说明见随包 <code>INSTALL.md</code> 与应用内 <code>Contents/Resources/installation.md</code>。</p>
 </body>
 </html>

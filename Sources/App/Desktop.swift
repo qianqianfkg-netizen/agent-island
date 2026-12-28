@@ -1,6 +1,13 @@
 import AppKit
 import Shared
 
+final class SnapshotToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+    func cancel() { lock.lock(); stopped = true; lock.unlock() }
+}
+
 @MainActor
 extension AppDelegate {
     func watchDesktop() {
@@ -42,10 +49,19 @@ extension AppDelegate {
         }
     }
 
-    func requestSnapshot() {
+    func cancelSnapshot() {
         snapshot?.cancel()
+        snapshot = nil
+        snapshotToken?.cancel()
+        snapshotToken = nil
+    }
+
+    func requestSnapshot() {
+        cancelSnapshot()
+        let token = SnapshotToken()
+        snapshotToken = token
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
+            guard let self, !token.isCancelled, self.snapshotToken === token else { return }
             let timeout = store.timeout
             // Read history only for connected, non-ignored hosts. An empty set avoids
             // touching any host history at all.
@@ -53,9 +69,10 @@ extension AppDelegate {
             guard !enabled.isEmpty else { return }
             let hosts = enabled.contains(.antigravity) ? activeHosts() : [:]
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let events = Recovery.snapshot(root: home, timeout: timeout, hosts: hosts, agents: enabled)
+                let events = Recovery.snapshot(root: home, timeout: timeout, hosts: hosts, agents: enabled,
+                                               isCancelled: { token.isCancelled })
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+                    guard let self, !token.isCancelled, self.snapshotToken === token else { return }
                     // Re-check after the async scan: a host disconnected or ignored in the
                     // meantime must not receive a stale backfill.
                     let live = Recovery.eligibleAgents(registry: registry, prefs: prefs)

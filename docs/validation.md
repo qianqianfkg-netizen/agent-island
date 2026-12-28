@@ -157,3 +157,44 @@ swift build
 1. 本机未安装真实豆包工作桌面端：未验证个人插件 ZIP 上传入口（官方帮助「插件·技能·伙伴 → 插件 → 添加」与社区「市场/管理 → 添加 → 上传插件」的界面差异）、Hooks 最低客户端版本、账号同步后本地 Hook 命令的实际执行与真实事件顺序；需在非敏感工程按导出结果步骤上传 ZIP 并观察。
 2. 本机未安装真实 WorkBuddy 桌面端：未验证 5.3.5+ 桌面端插件页是否接受本地插件市场目录、桌面端与内置 `codebuddy` CLI 的插件根是否一致、普通工作模式与代码开发模式的 Hook 加载差异、`PermissionRequest`/`Notification` 真实审批触发；需在非敏感工程用本地市场安装 `agent-island` 并核对。
 3. 未验证 Windows 下插件命令（当前脚本以 `sh` 调用，仅 macOS 优先；未声明 `commandWindows`）、真实菜单点击/结果窗口按钮、真实 Finder 显示与宿主打开动作。
+
+## 轻量化外置插件、探针/恢复修复与官方图标隔离回归（2026-12-28）
+
+> 本节之后，上一节及更早记录中“应用内导出/校验/清理 DSH、豆包工作、WorkBuddy 插件包和旧导出目录”的行为已由轻量方案取代：主应用不再分发或管理这三款外置插件。
+
+### 范围与实现
+
+- **主应用与 11 类事件**：`Agent` 继续接收全部 11 款事件，`Store` 行为不变（保留备份收据、手改 Pi 保护、终态冻结计时、登录与用户偏好）；8 款直接接入继续由主应用管理。DSH、豆包工作、WorkBuddy 改为三个按需独立下载 ZIP：`dsh-agent-island.zip`、`doubao-agent-island.zip`、`workbuddy-agent-island.zip`，插件版本升为 `1.1.0`（区别旧导出 `1.0.0`）。主应用 `install.sh build`/`package.sh` 不再把三者打入 `Contents/Resources/integrations`；删除 `DSHPlugin.swift`、`PluginIntegration.swift` 及 App/CLI 对三者的宿主检测/版本判断、插件导出校验、旧导出清理/备份、复杂弹窗。
+- **轻量说明与探针**：菜单对三者只提供安装说明；DSH 说明直连本机 Socket、无需原生探针；豆包工作/WorkBuddy 使用共享原生探针。菜单“管理 Agent → 原生探针：状态”始终提供“安装/修复原生探针…”与“移除原生探针…”确认入口，即使未接入任何普通 Agent 也可用；不再根据旧导出目录推断探针需求；`Registry.detach` 断开不再调用 `removeIfOwned`，断开最后一个普通 Agent 不自动删除共享探针（仅显式移除时清理自有链接）。旧 CLI `--connect/--disconnect dsh|doubao|workbuddy` 只输出“跳过”外置步骤提示，不虚报成功，不导出、不改写/删除旧导出目录、未知文件、脱敏 DSH 配置或用户备份；`uninstall` 同样保留这些路径。
+- **CLI 探针与 Pi 提示**：CLI `--connect` 改为复用 `Registry.attach`（先校验/按需安装探针，配置写入失败回滚新建探针），不再直接 `setup.change` 造成假成功；配置已接入但探针缺失时 CLI/菜单修复分支可达并只修复探针、不改宿主配置；Pi 手改或无收据提示明确“先备份并手动移走文件；如有旧收据先 `disconnect pi` 清理旧收据，再 `connect pi`”，install 安装提示与菜单/CLI 一致。
+- **特定缺陷修复**：`integrations/dsh-agent-island/index.js` 标记 disposed 状态并清空等待，`approval/asked` 的 `setImmediate` 与 `user-questions/request` 延迟回调在 disposed 后不再复活会话（`Tests/dsh.mjs` 新增 race1/race2/race3 与 interrupted/session_end 后迟到 tool/result/step/approval 回归）；`Sources/Hook/main.swift` 移除不安全的任意 `tool_input.ToolName` 摘要透传（`Tests/hook.py` 对六类原生 Agent 注入 `SECRET_ToolName` 断言不透传）；`Desktop.requestSnapshot` 使用可取消 `SnapshotToken`，断开/忽略立即取消并在 `Recovery.snapshot` 各循环检查及时停止、主线程回填前复核 token 与实时资格；Codex 补录以 rollout 文件修改时间为界比较同目录 `codex` 进程启动时间，避免新进程误补旧任务；移除 `Store.approvalDelay`、`Recovery.log` 未用 `anchor`、`Registry.prepareDSH/backupDSH/dshDependency` 等死分支；Swift 测试按 Store/元数据/Registry/Recovery/Logo 拆分并去除重复 Antigravity 测试（Swift 源码 3701→2732 行、Swift 测试 1660→1281 行，删除外置插件旧测试后新增覆盖见下）。
+- **官方彩色图标**：豆包工作、WorkBuddy 去除假 SVG，改为优先 `NSWorkspace` 按运行宿主 bundle ID、`urlForApplication(withBundleIdentifier:)` 与 `/Applications`、`~/Applications` 安装路径读取宿主官方 App 图标（`.isTemplate = false` 原色显示）；未安装时使用随包 `Resources/AgentIcons/doubao.png`（豆包工作官网 https://www.doubao.com/work 引用的官方 76×76 PNG `doubaowork_website_logo_76.png`，2026-12-28 获取）与 `workbuddy.svg`（WorkBuddy 官网 https://www.workbuddy.cn/ 引用的官方 `assets/logo.svg`，2026-12-28 获取）兜底，来源记录在 `Resources/AgentIcons/SOURCES.md`。实际 App 图标找到后才缓存，兜底图不占据实际图标缓存，宿主后启动/安装时下次查询会升级为真实 App 图标；全流程仅本地资源与 `NSWorkspace`，不联网。菜单行与 SwiftUI 列表均按原色渲染。
+- **安装助手与打包**：`docs/install-assistant.command` 覆盖前要求 bundle ID + 安装标记 + 真实目录（不再仅凭 ID 覆盖未知同 ID 包）；旧应用移出到独立 `.agent-island-previous.*` 备份目录，EXIT/失败回滚不会删除仍保留的 `previous.app`。`package.sh` 先在临时目录生成并校验主包与三个独立插件 ZIP（根结构、隐藏 `.codebuddy-plugin` 清单、脚本执行位、DSH 0.3/0.4 范围与 1.1.0 版本、内置 `INSTALL.md`、过期 README 不带入、主包不含三款插件、签名/架构/说明）及全部 SHA-256，全部通过后才事务式替换 `build/` 原有 ZIP/校验和，失败保留旧哈希与旧包；预检输出路径冲突也早于任何替换失败。
+- **测试边界与性能脚本**：`Tests/hook.py` 单独运行也强制在临时目录创建临时 `HOME` 与隔离 Socket（不碰真实 `~/.notch-island/`）；`check.sh`、`Tests/hook.py`、`Tests/measure.py` 将 HOME 与 Socket 路径分离，Socket 使用短文件名（必要时用 `/var` 别名缩短）以确保在深 `TMPDIR` 下仍低于 `sockaddr_un` 104 字节上限；`Tests/measure.py` 改为从打包 App 复制到临时 `~/Applications`（验证 CLI 稳定路径与探针），DSH 模块取仓库独立插件源，事件通过真实探针同步发送（不再遗留后台 shell 子进程），消除发布性能采样前活动未结束/事件重排竞态；`Tests/install.sh`、`Tests/package.sh` 覆盖探针修复、失败回滚保留旧包、旧导出/备份不误删、Pi 手改提示与配置恢复；隔离 staging 在源码/打包输入未变时复用已建 `build/Agent Island.app`（输入更新仍重建），避免门禁内多次重复编译导致隔离验证超时，不减少任何断言。
+
+### 本次隔离实测（2026-12-28，macOS 27.2.1 arm64、Swift 6.4.2 CLT、Node 24.21.0）
+
+- `SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 全量通过（临时 `HOME`/隔离 Socket；Swift 断言、真实探针 Hook、DSH 关闭竞态、Pi、临时 HOME 安装/回滚/旧导出保留、四 ZIP 打包/签名/隐藏清单/执行位/哈希、DEBUG 功能与发布版性能）。
+  - 冷启全量约 53.7 秒。Hook 本次首调 111.010 ms；失联 100 次 P50/P95/最大 2.519/3.264/4.670 ms（0 次 >5 ms）；连接 50 次 3.623/3.827/6.708 ms（1 次 >5 ms）。DSH 失联同步回调约 0.018 ms。
+  - DEBUG 空闲 CPU 0.018%；发布版 4 秒空闲 CPU 0.046 ms（0.001%），RSS 47.81 MB，phys 16.55 MB。
+- 另以 `TMPDIR` 长度 80 字节（模拟隔离验证环境）复跑 `SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 全量通过（约 43.3 秒）：Hook 首调 95.334 ms；失联 P50/P95/最大 2.529/3.163/4.192 ms（0 次 >5 ms）；连接 2.976/3.093/3.136 ms（0 次 >5 ms）；DSH 回调约 0.015 ms；DEBUG 空闲 CPU 0.016%；发布版 4 秒空闲 CPU 0.038 ms（0.001%），RSS 47.66 MB，phys 16.47 MB。
+- `sh ./package.sh` 产出并校验：`build/Agent-Island-1.0.0-arm64.zip`（`f4ff46cf…`）、`build/dsh-agent-island.zip`（`cf0b4401…`）、`build/workbuddy-agent-island.zip`（`7d80044c…`）、`build/doubao-agent-island.zip`（`3d20bb08…`），各带同名 `.sha256`；连续两次打包全部 SHA-256 一致，主包无三个外置插件；独立插件 ZIP 解包根结构/隐藏清单/脚本可执行/说明与版本 `1.1.0` 通过。`Tests/package.sh` 还验证安装助手拒绝同 ID 未知包、替换失败恢复旧应用、双失败时 `previous.app` 保留、CLI 探针修复/回滚、旧导出目录与备份不删除、同位置升级、打包路径冲突时旧 zip/哈希保持不变。
+- Swift 断言覆盖：11 款 Store 接收/重复终态/冻结计时/后台 Pi 归档、Probe 位置与冲突保护/失败回滚/断开保留探针、外部插件拒写且旧导出哨兵不动、Recovery 取消及时停止与 Codex 进程启动时间边界、豆包/WorkBuddy 官方兜底图标可加载且非模板渲染。
+
+### 未实测与限制（精确边界）
+
+- 本机未安装真实豆包工作/WorkBuddy 桌面端：未实机验证真实宿主 App 图标读取路径与画面、豆包个人 ZIP 上传/授权界面、最低客户端版本与真实事件顺序、WorkBuddy 桌面端本地市场安装/真实审批与错误事件；目前仅验证 `NSWorkspace` 逻辑、内置官方静态图来源与脱敏合成事件。
+- 未在真实 DSH 0.3/0.4 桌面端实机加载独立 `dsh-agent-island.zip`（仅按官方接口与模拟事件验证版本边界、事件/审批/提问/销毁竞态）；DSH 0.4 仍需手工验收。
+- 未触发真实 Finder/Gatekeeper/“仍要打开”、真实安装助手双击、真实菜单点击/弹窗、真实宿主升级或真实桌面 Agent 接入；未做开发者签名或公证，未 push 或安装到真实用户环境。所有测试均使用临时 `HOME`、隔离 Socket、模拟应用包/事件与 stub `open`，未修改真实 `~/.notch-island/`、`~/.dsh`、用户配置或系统安全设置。
+
+## 轻量化封包复核修复隔离回归（2026-12-28）
+
+- **旧应用参数拦截**：`install.sh` 在调用任何新旧 App CLI 前拦截 `dsh/doubao/workbuddy` 的 `connect/disconnect`，输出跳过与 `INSTALL.md` 说明并计入混合汇总；`Tests/install.sh` 用模拟旧 CLI 断言只收到普通 Agent 参数、旧导出哨兵与 DSH 配置不变。
+- **探针移除祖先保护**：`Probe.removeIfOwned` 复用 `directoryProblem()`，`~/.notch-island` 或 `bin` 为符号链接时拒绝沿链接删除备份内的自有探针链接；Swift 断言覆盖两种祖先软链与链接保留。
+- **DSH 迟到子事件**：根 `session_end` 后迟到的子 `session/created`、`turn/start`、`tool/result` 不再清除 tombstone 或重启父任务，显式根 `turn/start` 仍可重开同一会话；`Tests/dsh.mjs` 增加对照断言，普通子会话折叠逻辑保持。
+- **打包回滚与冲突隔离**：`package.sh` 在发布失败且旧产物恢复 `mv` 失败时保留非空 `backupdir` 并打印备份路径，仅移除空目录；`Tests/package.sh` 用 `mv` 故障注入断言旧包内容留在备份目录并可恢复。打包路径冲突测试的临时备份改放 `build/conflict-save.*` 并在 EXIT 复原，不再把真实发布 ZIP 移入自动删除的 HOME。
+- **安装助手 TOCTOU/占用保护**：`docs/install-assistant.command` 在 `ditto` 后复核目标树指纹（含路径、inode/类型、权限位、大小、纳秒 mtime 与普通文件 SHA-256 内容、链接目标）；复制期间目标新出现、等长同 mtime 内容改写、权限位变化、变为软链、移入备份对象发生同类变化时安全终止且不覆盖；恢复时目标被占用不覆盖/嵌套移动/删除未知对象并保留报告备份。`Tests/package.sh` 覆盖目标新出现/软链/新增文件/权限变更/等长同 mtime 内容变更以及备份对象追加/权限/等长同 mtime 内容变更与恢复占用故障注入。
+- **Socket 隔离与清理**：`check.sh` 改用独占短目录 `ic.XXXXXXXX`，按字节校验收敛到 `sockaddr_un` <104 字节（深 `TMPDIR` 80 字节与 `/private/var`→`/var` 别名候选），EXIT 仅清理自己创建的目录；移除未使用的 Hook Socket 路径，`Tests/hook.py` 维持独立临时 HOME/Socket，并清理可能残留的 `.lock`。
+- **确定性 ZIP**：`package.sh` 改用系统 `/usr/bin/zip -X -y -q -@`，固定 `LC_ALL=C` 排序、`LC_ALL=en_US.UTF-8`/`TZ=UTC` 写包并保留隐藏目录、空目录、执行位与符号链接；不再产生随 atime/mtime 变化的 0x5855 extra 字段。连续两次打包四组 SHA-256 一致，`ditto -x -k` 解压后中文名、签名、执行位与内容逐字节校验全部通过（当前产物 `build/*.zip` 的 ZIP extra 列表均为空）。
+- **测试路径与文档**：`Tests/RegistryTests.swift` 对 `/tmp`、`/private/tmp` 下的 Downloads 模拟 App 校验准确的“临时或已失效”损坏提示，其他路径仍校验“非稳定位置”，并新增 `attach` 拒绝且链接/配置不覆盖断言；`docs/installation.md` 调整为先在菜单断开/按需移除探针再退出，豆包工作与 WorkBuddy `INSTALL.md` 菜单层级对齐为“管理 Agent → 安装/修复原生探针…”/“管理 Agent → 移除原生探针…”；清除 `Tests/LogoTests.swift` 末尾多余空行。
+- **命令证据**：`SWIFTPM_FLAGS=--disable-sandbox ./check.sh` 全量通过（含重复打包哈希一致、四 ZIP 解压校验、Swift 断言、Hook/DSH/Pi、临时 HOME 安装/回滚/占用/TOCTOU 回归与性能脚本）；另在 `TMPDIR` 为 80 字节深路径下复跑同一命令全量通过。所有测试使用隔离临时 HOME/Socket 与 stub，未触碰真实 HOME、宿主配置或系统设置。

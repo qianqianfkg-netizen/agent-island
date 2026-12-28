@@ -197,6 +197,8 @@ struct Probe {
 
     @discardableResult
     func removeIfOwned(app: URL) -> Bool {
+        // Never follow a symlinked state/bin ancestor into a backup directory.
+        guard directoryProblem() == nil else { return false }
         let currentHelper = resolved(app) + Self.helperSuffix
         var info = stat()
         guard lstat(link.path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK,

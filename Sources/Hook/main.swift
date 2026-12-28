@@ -137,13 +137,9 @@ func normalize(_ raw: [String: Any], started: Int64) -> Event? {
         "工具执行失败", "执行出错，请在原应用查看", "执行出错，请在 Harness 查看"
     ]
     let fixedSummary = text(raw["summary"]).flatMap { fixedStatuses.contains($0) ? $0 : nil }
-    let toolName = text(args?["ToolName"]).flatMap { value -> String? in
-        let allowed = value.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "_.:-/".unicodeScalars.contains($0) }
-        return allowed && value.utf8.count <= 80 ? value : nil
-    }
     if kind == .error { e.summary = "执行出错，请在原应用查看" }
     else if kind == .tool_end && (hasError || isToolError || nameLower == "posttoolusefailure") { e.summary = "工具执行失败" }
-    else { e.summary = short(text(fixedSummary, path.map { ($0 as NSString).lastPathComponent }, executable, toolName)) }
+    else { e.summary = short(text(fixedSummary, path.map { ($0 as NSString).lastPathComponent }, executable)) }
     let origin = option("--parent").flatMap(Int32.init) ?? getppid()
     let parent = terminalInfo(from: origin)
     e.pid = (raw["pid"] as? Int32) ?? parent.pid ?? origin

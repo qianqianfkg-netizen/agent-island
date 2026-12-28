@@ -3,6 +3,9 @@ import CryptoKit
 import Shared
 
 extension Agent {
+    var isExternalPlugin: Bool {
+        switch self { case .dsh, .doubao, .workbuddy: true; default: false }
+    }
     var bundleIDs: [String] {
         switch self {
         case .antigravity: ["com.google.antigravity", "com.google.antigravity-ide"]
@@ -48,13 +51,10 @@ struct Registry {
     private let fm = FileManager.default
     private let suffix = ".bak-agent-island"
     private let key = "agent-island"
-    private let plugin = "dsh-agent-island"
-    var profile: URL { URL(fileURLWithPath: root + "/.dsh/profiles/desktop") }
     var extensions: URL { resources.appendingPathComponent("integrations") }
     func config(_ a: Agent) -> URL {
         let path: String
         switch a {
-        case .dsh: return profile.appendingPathComponent("package.json")
         case .antigravity: path = ".gemini/config/hooks.json"
         case .claude: path = ".claude/settings.json"
         case .codex: path = ".codex/hooks.json"
@@ -63,12 +63,12 @@ struct Registry {
         case .copilot: path = ".copilot/hooks/agent-island.json"
         case .opencode: path = ".config/opencode/plugins/agent-island.js"
         case .pi: path = ".pi/agent/extensions/agent-island.js"
-        case .doubao, .workbuddy: path = ".notch-island/export/" + a.rawValue
+        case .dsh, .doubao, .workbuddy: path = ".notch-island/legacy/" + a.rawValue
         }
         return URL(fileURLWithPath: root + "/" + path)
     }
     func installed(_ a: Agent) -> Bool {
-        if let host = PluginHost(agent: a) { return PluginIntegration.hostInstalled(root: root, host: host) }
+        if a.isExternalPlugin { return false }
         let bins = ["/opt/homebrew/bin", "/usr/local/bin", root + "/.local/bin", root + "/.bun/bin", root + "/.opencode/bin", root + "/.pi/agent/bin"]
         if bins.contains(where: { fm.isExecutableFile(atPath: $0 + "/" + a.cli) }) { return true }
         let dir = config(a).deletingLastPathComponent()
@@ -77,13 +77,12 @@ struct Registry {
         return fm.fileExists(atPath: (a == .copilot || a == .opencode || a == .pi ? dir.deletingLastPathComponent() : dir).path)
     }
     func connected(_ a: Agent) -> Bool {
-        // Plugin-based hosts are installed and enabled inside the host; the app only
-        // prepares an export and never claims the host accepted it.
-        if PluginHost(agent: a) != nil { return false }
+        // External plugin hosts are installed and authorized inside the host; the app
+        // only receives their local socket events and never claims they are connected.
+        if a.isExternalPlugin { return false }
         guard let bytes = try? read(config(a)) else { return false }
         if a == .opencode || a == .pi { return bytes == (try? pluginBytes(a)) }
         guard let json = try? JSONSerialization.jsonObject(with: bytes) as? JSON else { return false }
-        if a == .dsh { return (json["dependencies"] as? JSON)?[plugin] != nil }
         if a == .antigravity { return (json[key] as? NSDictionary)?.isEqual(to: definition()) == true }
         guard let hooks = json["hooks"] as? JSON else { return false }
         return a.events.allSatisfy { name in
@@ -102,7 +101,7 @@ struct Registry {
     }
     private func piManualError() -> SetupError {
         let path = config(.pi).path
-        return SetupError("检测到 Pi 扩展已被手动修改，未自动覆盖或删除。恢复方法：先自行备份当前文件到新的备份路径（不要覆盖已有备份），再手动移走或删除 \(path)；如存在旧安装收据，先执行 ./install.sh disconnect pi 清理，再执行 ./install.sh connect pi 安装新版（菜单中也可先“移除旧版扩展…”再“一键接入…”）；不会改写或删除手改内容，也不会覆盖已有备份。")
+        return SetupError("检测到 Pi 扩展已被手动修改，未自动覆盖或删除。恢复方法：先自行备份当前文件到新的备份路径（不要覆盖已有备份），手动移走或删除 \(path)；如有旧安装收据，先执行 ./install.sh disconnect pi 清理旧收据，再执行 ./install.sh connect pi 安装新版（菜单中也可先“移除旧版扩展…”再“一键接入…”）；不会改写或删除手改内容，也不会覆盖已有备份。")
     }
     private func piLegacyError() -> SetupError {
         let path = config(.pi).path
@@ -221,43 +220,6 @@ struct Registry {
         return (dest, true)
     }
     private func backup(_ file: URL, _ bytes: Data) throws -> URL { try backupDetailed(file, bytes).url }
-    func dshDependency() throws -> String? {
-        guard let bytes = try read(config(.dsh)) else { return nil }
-        let object: Any
-        do { object = try JSONSerialization.jsonObject(with: bytes) }
-        catch { throw SetupError("DSH 配置不是 JSON 对象：\(config(.dsh).path)") }
-        guard let json = object as? JSON else {
-            throw SetupError("DSH 配置不是 JSON 对象：\(config(.dsh).path)")
-        }
-        guard let deps = json["dependencies"] as? JSON, let value = deps[plugin] else { return nil }
-        if let text = value as? String { return text }
-        return String(describing: value)
-    }
-    // Backup existing DSH profile files only; never create DSH config and never overwrite a
-    // differing backup. Validate the bundled plugin first so a damaged package fails cleanly.
-    func backupDSH() throws -> DSHBackup {
-        _ = try DSHPlugin.validateBundled(resources: resources)
-        let pluginDir = extensions.appendingPathComponent(plugin)
-        var backupPaths: [String] = []
-        var created: [String] = []
-        var reused: [String] = []
-        var skipped: [String] = []
-        for file in ["package.json", "cordis.patch.yml", "pnpm-lock.yaml"] {
-            let url = profile.appendingPathComponent(file)
-            if let data = try read(url) {
-                let result = try backupDetailed(url, data)
-                backupPaths.append(result.url.path)
-                if result.created { created.append(result.url.path) } else { reused.append(result.url.path) }
-            } else {
-                skipped.append(url.path)
-            }
-        }
-        return DSHBackup(pluginDirectory: pluginDir, backupPaths: backupPaths,
-                         createdPaths: created, reusedPaths: reused, skippedFiles: skipped)
-    }
-    func prepareDSH() throws -> URL {
-        try backupDSH().pluginDirectory
-    }
     private func hash(_ bytes: Data) -> String { Data(SHA256.hash(data: bytes)).base64EncodedString() }
     private func atomicWrite(_ data: Data, to file: URL) throws {
         let temp = file.path + ".tmp-" + UUID().uuidString
@@ -270,10 +232,13 @@ struct Registry {
     private struct Receipt: Codable { let backup: String?; let original: String?; let installed: String }
     func receipt(_ a: Agent) -> URL { URL(fileURLWithPath: root + "/.notch-island/install/" + a.rawValue + ".json") }
 
+    private func externalError(_ a: Agent) -> SetupError {
+        SetupError("\(a.name) 使用独立外置插件包，请按插件包内 INSTALL.md 在宿主插件管理中完成授权/上传；本应用不导出、不修改也不清理插件目录或旧导出/备份。")
+    }
+
     // Call only after an explicit CLI action or a confirmed menu action. Never restore over later edits.
     func change(_ a: Agent, remove: Bool) throws {
-        if let host = PluginHost(agent: a) { throw SetupError("请通过 \(host.displayName) 插件管理器操作") }
-        guard a != .dsh else { throw SetupError("请通过 DSH 插件管理器操作") }
+        if a.isExternalPlugin { throw externalError(a) }
         let file = config(a), marker = receipt(a)
         let existing = try read(file)
         let previous = try read(marker).map { try JSONDecoder().decode(Receipt.self, from: $0) }
@@ -328,11 +293,10 @@ struct Registry {
         } catch { try? fm.removeItem(at: marker); throw error }
     }
 
-    // Menu-confirmed connect/disconnect path. Probe installation happens only after the
-    // user confirms; a failed config write rolls back a newly created probe link.
+    // Menu/CLI-confirmed connect path. Probe installation happens only after the user
+    // confirms; a failed config write rolls back a newly created probe link.
     func attach(_ a: Agent, appURL: URL) throws {
-        if let host = PluginHost(agent: a) { throw SetupError("请通过 \(host.displayName) 插件管理器操作") }
-        guard a != .dsh else { throw SetupError("请通过 DSH 插件管理器操作") }
+        if a.isExternalPlugin { throw externalError(a) }
         let probe = Probe(root: root)
         let created = try probe.ensure(app: appURL)
         do { try change(a, remove: false) }
@@ -342,19 +306,13 @@ struct Registry {
         }
     }
 
-    @discardableResult
-    func detach(_ a: Agent, appURL: URL) throws -> Bool {
-        if let host = PluginHost(agent: a) { throw SetupError("请通过 \(host.displayName) 插件管理器操作") }
-        guard a != .dsh else { throw SetupError("请通过 DSH 插件管理器操作") }
+    // Disconnect restores host config only. The shared native probe is deliberately kept:
+    // Doubao Work / WorkBuddy external plugins may still depend on it, and export
+    // directories cannot be used to infer whether anything needs it. Removing it is an
+    // explicit menu action instead.
+    func detach(_ a: Agent) throws {
+        if a.isExternalPlugin { throw externalError(a) }
         try change(a, remove: true)
-        if !hasAnyConnection() { return Probe(root: root).removeIfOwned(app: appURL) }
-        return false
     }
 
-    func hasAnyConnection() -> Bool {
-        if Agent.allCases.contains(where: { a in
-            fm.fileExists(atPath: receipt(a).path) || connected(a)
-        }) { return true }
-        return PluginHost.allCases.contains { PluginIntegration.hasExport(root: root, host: $0) }
-    }
 }

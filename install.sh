@@ -36,10 +36,34 @@ remove_app() {
 validate() {
     case "$1" in antigravity|claude|codex|cursor|gemini|copilot|opencode|pi|dsh|doubao|workbuddy) :;; *) fail "Unknown agent: $1";; esac
 }
+external_notice() {
+    agent=$1; connecting=$2
+    case "$agent" in
+        dsh) name='DSH'; zip='dsh-agent-island.zip';;
+        doubao) name='豆包工作'; zip='doubao-agent-island.zip';;
+        workbuddy) name='WorkBuddy'; zip='workbuddy-agent-island.zip';;
+    esac
+    if [ "$connecting" = 1 ]; then
+        printf '%s：跳过自动接入（%s 插件为独立下载 ZIP %s，不再随主应用分发；当前不代表已接入）。\n' "$agent" "$name" "$zip"
+        printf '请按包内 INSTALL.md 在宿主插件管理中完成确认/授权/上传。\n'
+    else
+        printf '%s：跳过自动移除（%s 插件为独立下载 ZIP %s，不再随主应用分发；当前不代表已断开）。\n' "$agent" "$name" "$zip"
+        printf '请在 %s 插件管理中停用/卸载 agent-island；已有插件导出目录和备份原样保留，请按包内 INSTALL.md 处理。\n' "$name"
+    fi
+    printf '本应用不检测 %s 版本或配置，不导出/压缩/校验插件，不会上传账号，也不会删除任何旧导出目录、未知文件或用户备份。\n' "$name"
+}
 run_agents() {
     mode=$1; shift
     ok=""; skipped=""; failed=""
     for agent in "$@"; do
+        if [ "$mode" = connect ] || [ "$mode" = disconnect ]; then
+            case "$agent" in
+                dsh|doubao|workbuddy)
+                    if [ "$mode" = connect ]; then external_notice "$agent" 1; else external_notice "$agent" 0; fi
+                    skipped="$skipped $agent"
+                    continue;;
+            esac
+        fi
         if out=$("$cli" "--$mode" "$agent" 2>&1); then
             printf '%s\n' "$out"
             case "$out" in *跳过*) skipped="$skipped $agent";; *) ok="$ok $agent";; esac
@@ -59,10 +83,22 @@ pi_upgrade_hint() {
     user="$home/.pi/agent/extensions/agent-island.js"
     if [ -f "$user" ] && [ -f "$packaged" ] && ! cmp -s "$user" "$packaged"; then
         echo "提示：检测到旧版或已修改的 Pi 扩展，未自动改写：$user" >&2
-        echo "跳过自动更新。托管旧版升级：先执行 ./install.sh disconnect pi && ./install.sh connect pi；如已被手动修改或无安装收据，请先自行备份到新路径（不要覆盖已有备份），再手动移走或删除该文件后执行 ./install.sh connect pi。失败恢复：已成功的接入保留，失败项未改写配置，备份不会覆盖。" >&2
+        echo "跳过自动更新。托管旧版升级：先执行 ./install.sh disconnect pi && ./install.sh connect pi；如已被手动修改，请先自行备份到新路径（不要覆盖已有备份），手动移走或删除该文件；如有旧安装收据，先执行 ./install.sh disconnect pi 清理旧收据，再执行 ./install.sh connect pi。无安装收据的旧文件备份并移走后直接 connect pi。失败恢复：已成功的接入保留，失败项未改写配置，备份不会覆盖。" >&2
     fi
 }
 build() {
+    # Tests run multiple staging installs/packaging checks against unchanged sources.
+    # Reuse the already-built bundle only in isolated staging runs and only when no
+    # packaged input is newer than the existing app binary.
+    if [ "${AGENT_ISLAND_STAGING:-}" = 1 ] && [ -d "$package" ] &&
+       [ -x "$package/Contents/MacOS/NotchIsland" ] &&
+       [ -z "$(find "$root/Sources" "$root/Resources/AgentIcons" "$root/Resources/AppIcon.icns" \
+            "$root/Info.plist" "$root/docs/installation.md" "$root/docs/installation.html" \
+            "$root/integrations/pi" "$root/integrations/opencode" \
+            -newer "$package/Contents/MacOS/NotchIsland" -print -quit 2>/dev/null)" ]; then
+        echo "Built $package (reused staging build)"
+        return 0
+    fi
     if build_out=$(swift build -c release -q ${SWIFTPM_FLAGS:-} 2>&1); then
         bin=$(swift build -c release --show-bin-path ${SWIFTPM_FLAGS:-})
     else
@@ -80,7 +116,7 @@ build() {
     [ "$(realpath "$root/build")" = "$root/build" ] || fail 'Unexpected build link'
     stage=$(mktemp -d "$root/build/stage.XXXXXXXX")
     out="$stage/Agent Island.app"
-    mkdir -p "$out/Contents/MacOS" "$out/Contents/Helpers" "$out/Contents/Resources/integrations"
+    mkdir -p "$out/Contents/MacOS" "$out/Contents/Helpers" "$out/Contents/Resources/integrations" "$out/Contents/Resources/AgentIcons"
     cp "$bin/NotchIsland" "$out/Contents/MacOS/"
     cp "$bin/notch-island-hook" "$out/Contents/Helpers/"
     cp Info.plist "$out/Contents/"
@@ -89,7 +125,8 @@ build() {
     cp LICENSE "$out/Contents/Resources/"
     cp docs/installation.md "$out/Contents/Resources/installation.md"
     cp docs/installation.html "$out/Contents/Resources/installation.html"
-    cp -R integrations/dsh-agent-island integrations/opencode integrations/pi integrations/doubao-agent-island integrations/workbuddy-agent-island "$out/Contents/Resources/integrations/"
+    cp Resources/AgentIcons/doubao.png Resources/AgentIcons/workbuddy.svg Resources/AgentIcons/SOURCES.md "$out/Contents/Resources/AgentIcons/"
+    cp -R integrations/opencode integrations/pi "$out/Contents/Resources/integrations/"
     touch "$out/Contents/Resources/agent-island.install"
     chmod -R u+rwX,go+rX "$out"
     codesign --force --sign - "$out/Contents/Helpers/notch-island-hook"
@@ -186,15 +223,11 @@ case "$mode" in
             exit 0
         fi
         owned "$app"
-        "$cli" --check-dsh
         if ! $stage_only; then "$cli" --login off; "$cli" --stop; fi
         for agent in antigravity claude codex cursor gemini copilot opencode pi; do
             if [ -f "$base/install/$agent.json" ]; then "$cli" --disconnect "$agent"; fi
         done
-        for agent in doubao workbuddy; do
-            "$cli" --disconnect "$agent" >/dev/null 2>&1 || :
-        done
-        rmdir "$base/export" 2>/dev/null || :
+        # Never delete legacy plugin export directories or user backups here.
         if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then unlink "$link"; fi
         remove_app "$app"
         rmdir "$base/install" "$base/bin" "$base/run" "$base" 2>/dev/null || :

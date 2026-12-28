@@ -120,9 +120,6 @@ final class Store {
         apply(e, now: since)
     }
     private var waiting: [String: [String: String]] = [:]
-    // Test seam only: the product no longer infers approval from a missing tool_end.
-    // Kept so the regression test can shrink any future timer-based guess and fail fast.
-    var approvalDelay: TimeInterval = 4
 
     private func cancel(_ key: String) {
         waiting[key] = nil

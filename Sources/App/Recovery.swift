@@ -40,7 +40,8 @@ enum Recovery {
               sqlite3_bind_text(statement, 1, id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK else { return false }
         return sqlite3_step(statement) == SQLITE_ROW
     }
-    static func snapshot(root: String, timeout: TimeInterval, hosts: [String: Int32], agents: Set<Agent>) -> [(Event, Date)] {
+    static func snapshot(root: String, timeout: TimeInterval, hosts: [String: Int32], agents: Set<Agent>,
+                         isCancelled: () -> Bool = { false }) -> [(Event, Date)] {
         let fm = FileManager.default
         var result: [(Event, Date)] = []
         func names(_ path: String) -> [String] {
@@ -62,6 +63,7 @@ enum Recovery {
         if agents.contains(.claude) {
         let claude = root + "/.claude/sessions/"
         for (name, date) in newest(claude, type: .typeRegular, suffix: ".json") {
+            guard !isCancelled() else { return result }
             guard let file = FileHandle(forReadingAtPath: claude + name) else { continue }
             defer { try? file.close() }
             guard let obj = json(file.readData(ofLength: 32768)), let id = obj["sessionId"] as? String,
@@ -73,8 +75,8 @@ enum Recovery {
             result.append((e, date))
         }
         }
-        func log(_ path: String, agent: Agent, id: String, host: String? = nil, pid: Int32? = nil,
-                 anchor: ((JSON) -> (host: String, pid: Int32)?)? = nil) {
+        func log(_ path: String, agent: Agent, id: String, host: String? = nil, pid: Int32? = nil) {
+            guard !isCancelled() else { return }
             guard let date = recent(path), let file = FileHandle(forReadingAtPath: path) else { return }
             defer { try? file.close() }
             guard let size = try? file.seekToEnd() else { return }
@@ -95,8 +97,7 @@ enum Recovery {
                 if ["task_started","turn_started","preinvocation","pretooluse","user_input","tool_call","function_call","planner_response"].contains(kind) {
                     var e = Event(agent: agent, id: id, event: .working)
                     e.ts = nil; e.workspace = body["cwd"] as? String
-                    if let found = anchor?(row) { e.host_app = found.host; e.pid = found.pid }
-                    else { e.host_app = host; e.pid = pid }
+                    e.host_app = host; e.pid = pid
                     result.append((e, date)); return
                 }
                 if kind == "message" && body["role"] as? String == "assistant" { return }
@@ -104,10 +105,12 @@ enum Recovery {
         }
         if agents.contains(.antigravity) {
         for host in Agent.antigravity.bundleIDs {
+            guard !isCancelled() else { return result }
             guard let pid = hosts[host], pid > 1, kill(pid, 0) == 0 else { continue }
             let folder = host == "com.google.antigravity-ide" ? "antigravity-ide" : "antigravity"
             let brain = root + "/.gemini/" + folder + "/brain/"
             for (id, _) in newest(brain, type: .typeDirectory) {
+                guard !isCancelled() else { return result }
                 guard !isSubagent(root: root, folder: folder, id: id) else { continue }
                 log(brain + id + "/.system_generated/logs/transcript.jsonl", agent: .antigravity, id: id, host: host, pid: pid)
             }
@@ -136,8 +139,10 @@ enum Recovery {
         formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy/MM/dd"
         if agents.contains(.codex) {
         for day in [Date(), Date().addingTimeInterval(-86400)] {
+            guard !isCancelled() else { return result }
             let dir = root + "/.codex/sessions/" + formatter.string(from: day) + "/"
             for name in names(dir).sorted(by: >).prefix(64) where name.hasSuffix(".jsonl") {
+                guard !isCancelled() else { return result }
                 let id = String(name.dropLast(6).suffix(36))
                 guard UUID(uuidString: id) != nil, let date = recent(dir + name),
                       let file = FileHandle(forReadingAtPath: dir + name) else { continue }
@@ -160,7 +165,7 @@ enum Recovery {
                     if codexTerminals.contains(kind) { active = false }
                     else if codexActive.contains(kind) { active = true }
                 }
-                guard active, let cwd, let pid = runningPID(in: cwd, executableNames: ["codex"]), pid > 1 else { continue }
+                guard active, let cwd, let pid = runningPID(in: cwd, executableNames: ["codex"], startedBefore: date), pid > 1 else { continue }
                 var e = Event(agent: .codex, id: id, event: .working)
                 e.ts = nil; e.workspace = cwd; e.host_app = terminalInfo(from: pid).host; e.pid = pid
                 result.append((e, date))

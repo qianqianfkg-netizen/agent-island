@@ -7,13 +7,6 @@ let resourceRoot = Bundle.main.resourceURL ?? URL(fileURLWithPath: FileManager.d
 let setup = Registry(root: home, resources: resourceRoot)
 umask(0o077)
 let args = Array(CommandLine.arguments.dropFirst())
-if args == ["--check-dsh"] {
-    if setup.connected(.dsh) {
-        fputs("请先执行 ./install.sh disconnect dsh 备份，并在 DSH 插件管理器中移除 dsh-agent-island。\n", stderr)
-        exit(1)
-    }
-    exit(0)
-}
 if args.first == "--login" {
     guard args.count == 2, ["on", "off"].contains(args[1]) else { exit(64) }
     do { try setLogin(args[1] == "on"); exit(0) }
@@ -35,138 +28,74 @@ if args == ["--stop"] {
     }
     exit(0)
 }
-func runDSH(_ connecting: Bool) -> Never {
-    let appURL = Bundle.main.bundleURL
-    do {
-        let plan = try DSHPlugin.plan(root: setup.root, resources: setup.resources, appURL: appURL)
-        if !connecting {
-            if case .notInstalled = plan.state {
-                print("dsh：跳过（未检测到 DSH，未修改任何配置）。")
-                exit(0)
-            }
-            let backup = try setup.backupDSH()
-            print("dsh：跳过自动移除（未直接改写 DSH 配置，当前不代表已断开）。")
-            print("插件目录：\(plan.pluginPath)")
-            print("配置备份：\(backup.summary)")
-            print("请在 DSH 桌面插件管理器中移除 dsh-agent-island，然后重启 DSH。")
-            exit(0)
-        }
-        switch plan.state {
-        case .notInstalled:
-            fputs("dsh：未检测到 DSH 桌面应用或配置，未备份或修改任何配置，也未安装插件。\n随包插件目录：\(plan.pluginPath)\n恢复：请先安装 DSH 桌面版，再执行 ./install.sh connect dsh，或在 Agent Island 菜单“管理 Agent → DSH → 安装/更新 DSH 插件…”中按提示操作。\n", stderr)
-            exit(1)
-        case .fresh(let version):
-            let backup = try setup.backupDSH()
-            print("dsh：跳过自动安装（需在 DSH 桌面插件管理器中确认，当前不代表安装完成）。")
-            print("随包插件：dsh-agent-island \(version)")
-            print("插件目录：\(plan.pluginPath)")
-            print("配置备份：\(backup.summary)")
-            print(plan.installSteps)
-            print("恢复：如误操作或需移除，在 DSH 插件管理器中移除 dsh-agent-island；应用未直接改写 DSH 配置。")
-            exit(0)
-        case .existing(let spec, let installedVersion):
-            let backup = try setup.backupDSH()
-            print("dsh：跳过自动安装（检测到已有 dsh-agent-island，未自动覆盖或更新；当前不代表安装完成）。")
-            print("状态：\(plan.stateDescription)")
-            print("已有记录：\(spec)；已安装版本：\(installedVersion ?? "未知")；随包版本：\(plan.bundledVersion)")
-            print("插件目录：\(plan.pluginPath)")
-            print("配置备份：\(backup.summary)")
-            print(plan.installSteps)
-            print("恢复：如误操作或需移除，在 DSH 插件管理器中移除 dsh-agent-island；应用未直接改写 DSH 配置。")
-            exit(0)
-        }
-    } catch {
-        let verb = connecting ? "准备" : "检查"
-        fputs("dsh：\(verb)失败：\(error.localizedDescription)\n恢复：未修改 DSH 宿主配置；已生成的备份保留；修正后重试 ./install.sh \(connecting ? "connect" : "disconnect") dsh。\n", stderr)
-        exit(1)
-    }
-}
 
-func runPlugin(_ host: PluginHost, connecting: Bool) -> Never {
-    let appURL = Bundle.main.bundleURL
-    do {
-        if !connecting {
-            let removed = try PluginIntegration.removeExport(root: setup.root, host: host)
-            print("\(host.agent.rawValue)：跳过自动移除（未直接改写宿主配置，当前不代表已断开）。")
-            if removed.isEmpty {
-                print("未发现由 Agent Island 导出的 \(host.displayName) 插件包。")
-            } else {
-                print("已清理导出包：\(removed.joined(separator: "、"))")
-            }
-            if host == .doubao {
-                print("请在豆包工作客户端 插件·技能·伙伴 → 插件 管理中停用/移除 agent-island。")
-            } else {
-                print("请在 WorkBuddy 插件管理中停用/卸载 agent-island，或执行 /plugin uninstall agent-island@agent-island-local。")
-            }
-            exit(0)
-        }
-        let plan = try PluginIntegration.plan(root: setup.root, resources: setup.resources, appURL: appURL, host: host)
-        if case .notInstalled = plan.state {
-            let names = host.appNames.map { $0 + ".app" }.joined(separator: " / ")
-            fputs("\(host.agent.rawValue)：未检测到 \(host.displayName) 桌面应用（\(names)），未导出或修改任何配置。\n随包插件目录：\(plan.integrationPath)\n恢复：请先安装 \(host.displayName) 桌面版，再执行 ./install.sh connect \(host.agent.rawValue)，或在 Agent Island 菜单“管理 Agent → \(host.displayName) → 准备\(host.displayName)插件…”中按提示操作。\n", stderr)
-            exit(1)
-        }
-        let probe = Probe(root: setup.root)
-        let createdProbe = try probe.ensure(app: appURL)
-        let result: PluginExportResult
-        do {
-            result = try PluginIntegration.export(root: setup.root, resources: setup.resources, appURL: appURL, host: host)
-        } catch {
-            if createdProbe { _ = probe.removeIfOwned(app: appURL) }
-            throw error
-        }
-        print("\(host.agent.rawValue)：跳过自动安装（需在 \(host.displayName) 插件管理中确认，当前不代表安装完成）。")
-        if createdProbe { print("原生探针：已安装到 \(probe.link.path)") }
-        print("状态：已导出 agent-island \(result.version)（仍需在 \(host.displayName) 插件管理中确认；不代表已接入）")
-        print("插件目录：\(result.pluginPath)")
-        if let marketplace = result.marketplacePath { print("本地插件市场：\(marketplace)") }
-        print("插件 ZIP：\(result.zipPath)")
-        print("备份：\(result.backupSummary)")
-        print("配置预览：")
-        print(result.preview)
-        print(result.steps)
-        print("恢复：不修改宿主配置；在宿主插件管理中停用/卸载 agent-island；导出包可用 ./install.sh disconnect \(host.agent.rawValue) 清理（已有备份保留）。")
-        exit(0)
-    } catch {
-        let verb = connecting ? "准备" : "检查"
-        fputs("\(host.agent.rawValue)：\(verb)失败：\(error.localizedDescription)\n恢复：未修改宿主配置；已有导出备份保留；修正后重试 ./install.sh \(connecting ? "connect" : "disconnect") \(host.agent.rawValue)。\n", stderr)
-        exit(1)
+func externalNotice(_ agent: Agent, connecting: Bool) -> Never {
+    let zip: String
+    let hostStep: String
+    switch agent {
+    case .dsh:
+        zip = "dsh-agent-island.zip"
+        hostStep = "请解压并按包内 INSTALL.md：在 DSH 桌面插件管理器选择本地插件目录并完成确认/授权，再重启 DSH；插件直接连接本机 Socket，不需要原生探针。"
+    case .doubao:
+        zip = "doubao-agent-island.zip"
+        hostStep = "请确认 Agent Island 位于“应用程序”并保持运行，按需在菜单“管理 Agent → 原生探针…”确认安装/修复探针，再按包内 INSTALL.md 在豆包工作客户端 插件·技能·伙伴 → 插件 → 添加/上传插件 中上传个人 ZIP 并完成授权启用。"
+    case .workbuddy:
+        zip = "workbuddy-agent-island.zip"
+        hostStep = "请确认 Agent Island 位于“应用程序”并保持运行，按需在菜单“管理 Agent → 原生探针…”确认安装/修复探针，再按包内 INSTALL.md 在 WorkBuddy 插件页面添加本地插件市场并安装启用，或使用说明中的 CLI 命令。"
+    default:
+        zip = ""
+        hostStep = ""
     }
+    print("\(agent.rawValue)：跳过自动\(connecting ? "接入" : "移除")（\(agent.name) 插件为独立下载 ZIP \(zip)，不再随主应用分发；当前不代表\(connecting ? "已接入" : "已断开")）。")
+    print(hostStep)
+    print("本应用不检测 \(agent.name) 版本或配置，不导出/压缩/校验插件，不会上传账号，也不会删除任何旧导出目录、未知文件或用户备份。")
+    if !connecting { print("请在 \(agent.name) 插件管理中停用/卸载 agent-island；已有插件导出目录和备份原样保留。") }
+    exit(0)
 }
 
 if args.first == "--connect" || args.first == "--disconnect" {
     guard args.count == 2, let agent = Agent(rawValue: args[1]) else { exit(64) }
     let connecting = args[0] == "--connect"
-    if agent == .dsh { runDSH(connecting) }
-    if let host = PluginHost(agent: agent) { runPlugin(host, connecting: connecting) }
+    if agent.isExternalPlugin { externalNotice(agent, connecting: connecting) }
     do {
-        if connecting && setup.connected(agent) {
-            print("\(agent.rawValue)：已接入最新版，跳过。")
-        } else if !connecting && !FileManager.default.fileExists(atPath: setup.receipt(agent).path) {
+        if connecting {
+            let appURL = Bundle.main.bundleURL
+            let probe = Probe(root: setup.root)
+            if setup.connected(agent) {
+                switch probe.inspect(app: appURL) {
+                case .ready:
+                    print("\(agent.rawValue)：已接入最新版，跳过。")
+                case .missing:
+                    _ = try probe.ensure(app: appURL)
+                    print("\(agent.rawValue)：已接入；原生探针缺失，已安装/修复到 \(probe.link.path)（宿主配置未改写）。")
+                case .wrongLocation(let message), .damaged(let message), .conflict(let message):
+                    throw SetupError(message)
+                }
+            } else {
+                try setup.attach(agent, appURL: appURL)
+                print("\(agent.rawValue)：接入成功。恢复方式：./install.sh disconnect \(agent.rawValue)（原配置备份保留）。")
+                if agent == .codex {
+                    print("Codex 已写入 ~/.codex/hooks.json。请在 Codex CLI 执行 /hooks，或在 ChatGPT/Codex 桌面端打开 设置 > Hooks，允许 agent-island 的 Hook，Codex 才会运行未信任的 Hook。")
+                }
+            }
+        } else if !FileManager.default.fileExists(atPath: setup.receipt(agent).path) {
             if agent == .pi && setup.piUpgradePending() {
                 print("pi：未接入（无安装收据），跳过。检测到现有 Pi 扩展文件，未改动；恢复方法：先自行备份该文件到新的备份路径（不要覆盖已有备份），再手动移走或删除 \(setup.config(.pi).path)，然后执行 ./install.sh connect pi 安装新版。")
             } else {
                 print("\(agent.rawValue)：未接入，跳过。")
             }
         } else {
-            try setup.change(agent, remove: !connecting)
-            if connecting {
-                print("\(agent.rawValue)：接入成功。恢复方式：./install.sh disconnect \(agent.rawValue)（原配置备份保留）。")
-                if agent == .codex {
-                    print("Codex 已写入 ~/.codex/hooks.json。请在 Codex CLI 执行 /hooks，或在 ChatGPT/Codex 桌面端打开 设置 > Hooks，允许 agent-island 的 Hook，Codex 才会运行未信任的 Hook。")
-                }
-            } else {
-                print("\(agent.rawValue)：已断开，原配置已恢复或保留当前内容；备份保留。")
-            }
+            try setup.change(agent, remove: true)
+            print("\(agent.rawValue)：已断开，原配置已恢复或保留当前内容；备份保留。共享原生探针保留（不自动删除，外置插件可能仍依赖它）。")
         }
         exit(0)
     } catch {
         let verb = connecting ? "接入" : "断开"
         fputs("\(agent.rawValue)：\(verb)失败：\(error.localizedDescription)\n", stderr)
         if connecting {
-            fputs("恢复：失败项未写入或覆盖配置，已有备份保留；修正后可重试 ./install.sh connect \(agent.rawValue)。Pi 扩展请按上方提示处理：托管旧版可先 disconnect pi 再 connect pi；手改或无收据旧文件请先备份并手动移走后再 connect pi。\n", stderr)
+            fputs("恢复：失败项未写入或覆盖配置，新建探针已回滚，已有备份保留；修正后可重试 ./install.sh connect \(agent.rawValue)。Pi 扩展请按上方提示处理：托管旧版可先 disconnect pi 再 connect pi；手改或无收据旧文件请先备份并手动移走，如有旧收据先 disconnect pi 清理旧收据，再 connect pi。\n", stderr)
         } else {
-            fputs("恢复：当前配置未被覆盖，备份保留；修正后可重试 ./install.sh disconnect \(agent.rawValue)。Pi 扩展被手改时请按上方提示先备份并手动移走文件。\n", stderr)
+            fputs("恢复：当前配置未被覆盖，备份保留；修正后可重试 ./install.sh disconnect \(agent.rawValue)。Pi 扩展被手改时请按上方提示先备份并手动移走文件，再 disconnect pi 清理旧收据后重试。\n", stderr)
         }
         exit(1)
     }
@@ -197,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let registry = setup
     var seen = Set<String>()
     var snapshot: DispatchWorkItem?
+    var snapshotToken: SnapshotToken?
     var discovered = Set<Agent>()
     let prefs = UserDefaults.standard
     var server: Server?

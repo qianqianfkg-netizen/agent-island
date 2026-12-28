@@ -49,19 +49,30 @@ export function apply(ctx) {
     const session = rootSession(source)
     const id = session.header?.id ?? session.id
     if (!sessions.has(id)) {
+      if (sessions.size >= 512) {
+        for (const [oldId, oldState] of sessions) {
+          if (oldState.disposed) { sessions.delete(oldId); break }
+        }
+      }
       let title
       try { title = displayTitle(ctx.get('sessionTitle')?.get(session)) } catch {}
-      sessions.set(id, { title, waits: new Map() })
+      sessions.set(id, { title, waits: new Map(), disposed: false })
     }
     return sessions.get(id)
   }
+  function stateOf(source) {
+    const session = rootSession(source)
+    const id = session?.header?.id ?? session?.id
+    return id ? sessions.get(id) : undefined
+  }
   function beginWait(session, key, summary, tool) {
     const state = stateFor(session)
+    if (state.disposed) return
     const wait = {summary, tool, visible: false}
     state.waits.set(key, wait)
     // Cancelled and policy-denied requests settle before the next event-loop turn.
     setImmediate(() => {
-      if (state.waits.get(key) !== wait) return
+      if (state.disposed || state.waits.get(key) !== wait) return
       wait.visible = true
       report(session, 'working', wait.tool, wait.summary)
     })
@@ -69,7 +80,7 @@ export function apply(ctx) {
   function endWait(session, state, key) {
     const wait = state.waits.get(key)
     state.waits.delete(key)
-    if (wait?.visible) report(session, 'working', undefined, '思考中')
+    if (!state.disposed && wait?.visible) report(session, 'working', undefined, '思考中')
   }
   const off = []
   const queue = []
@@ -95,13 +106,34 @@ export function apply(ctx) {
       const session = rootSession(raw)
       const id = session?.header?.id ?? session?.id
       if (!id) return
+      const child = raw !== session
       // A child's normal turn/end is not the parent's completion: it must not
       // close the parent card. Its work and errors still roll up to the parent.
-      if (raw !== session && (event === 'done' || event === 'session_end')) return
+      if (child && (event === 'done' || event === 'session_end')) return
       const state = stateFor(session)
+      // Keep a disposed tombstone so late activity/approval callbacks cannot create a
+      // fresh live state for a session that already ended. Only an explicit root
+      // restart (never a late child event) may clear it.
+      if (state.disposed && (child || (cause !== 'turn/start' && event !== 'session_start'))) return
+      if (!child && cause === 'turn/start' && state.disposed) {
+        state.disposed = false
+        state.announced = false
+        state.terminal = undefined
+        state.failed = false
+        state.activity = undefined
+        state.waits.clear()
+        try {
+          const refreshed = displayTitle(ctx.get('sessionTitle')?.get(session))
+          if (refreshed !== undefined) state.title = refreshed
+        } catch {}
+      }
       // A created-but-never-active session is not a task: disposing it must not
       // emit a stray session_end record.
-      if (event === 'session_end' && !state.announced) { sessions.delete(id); return }
+      if (event === 'session_end' && !state.announced) {
+        state.disposed = true
+        state.waits.clear()
+        return
+      }
       const terminal = event === 'done' || event === 'error' || event === 'session_end'
       // Settling work can emit activity after a terminal event. Without new
       // turn/start it adds no task: do not refresh or resurrect the card.
@@ -117,7 +149,10 @@ export function apply(ctx) {
         state.waits.clear()
         state.activity = undefined
       }
-      if (event === 'session_end') sessions.delete(id)
+      if (event === 'session_end') {
+        state.disposed = true
+        state.waits.clear()
+      }
       else if (cause === 'turn/start') state.failed = false
       else if (cause === 'agent/error') state.failed = true
       else if (state.failed && event !== 'error') return
@@ -158,7 +193,14 @@ export function apply(ctx) {
   }
   // DSH announces a session as soon as "new session" is clicked, before any prompt.
   // Do not create a visible task until work actually begins.
-  on('session/created', s => { stateFor(s) })
+  on('session/created', s => {
+    const raw = s?.session ?? s
+    const root = rootSession(raw)
+    const child = raw !== root
+    const id = root?.header?.id ?? root?.id
+    if (!child && id && sessions.get(id)?.disposed) sessions.delete(id)
+    stateFor(raw)
+  })
   on('session/disposed', s => report(s, 'session_end'))
   // A claimed inbox item is real new work; it clears a previous terminal edge
   // even if the harness has not yet emitted its turn/start event.
@@ -179,9 +221,11 @@ export function apply(ctx) {
         beginWait(s, id, '等待审批', data?.toolName)
         break
       }
-      case 'approval/decided':
-        endWait(s, stateFor(s), data?.id)
+      case 'approval/decided': {
+        const state = stateOf(s)
+        if (state) endWait(s, state, data?.id)
         break
+      }
       case 'turn/start': case 'step/start': report(s, 'working', undefined, '思考中', type); break
       case 'tool/call': report(s, 'tool_start', data?.name); break
       case 'tool/result': report(s, 'tool_end', data?.name, data?.error || data?.message?.isError ? '工具执行失败' : undefined); break

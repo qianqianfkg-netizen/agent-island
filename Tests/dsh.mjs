@@ -45,6 +45,8 @@ function satisfies(version, range, { includePrerelease = false } = {}) {
 }
 const range = manifest.engines?.dsh
 assert.equal(range, '^0.3.0-rc.1 || ^0.4.0-rc.1')
+assert.equal(manifest.version, '1.1.0')
+assert.notEqual(manifest.version, '1.0.0')
 for (const [version, expected] of [
   ['0.2.2-rc.5', false], ['0.3.0-rc.0', false], ['0.3.0-rc.1', true], ['0.3.0-rc.5', true], ['0.3.0', true],
   ['0.4.0-rc.0', false], ['0.4.0-rc.1', true], ['0.4.0', true], ['0.5.0-rc.1', false],
@@ -56,7 +58,7 @@ assert(manifest.dsh?.bundle?.platforms?.includes('darwin'))
 
 const handlers = new Map(), optionsSeen = new Map(), records = []
 const path = process.env.NOTCH_ISLAND_SOCKET
-assert(path?.includes('/island-check.') && path.endsWith('.sock'))
+assert(path?.includes('/ic.') && path.endsWith('.sock'))
 process.env.DSH_PROFILE = 'desktop'
 delete process.env.__CFBundleIdentifier
 process.env.TERM_PROGRAM = 'Apple_Terminal'
@@ -268,6 +270,79 @@ v4Emit('turn/end', {turn:1, reason:{kind:'aborted', reason:{kind:'user'}}})
 await flush()
 assert.equal(latest('v4').event, 'session_end')
 assert(!JSON.stringify(records).includes('SECRET'))
+// Disposing while approval/asked or user-question callbacks are pending must not
+// let a delayed setImmediate / promise callback resurrect a disposed session.
+const race1 = {header:{id:'race1', cwd:'/tmp/race'}}
+handlers.get('session/created')(race1)
+handlers.get('session/event')(race1, {type:'turn/start', data:{turn:1}})
+handlers.get('session/event')(race1, {type:'approval/asked', data:{id:'r1', toolName:'bash'}})
+handlers.get('session/disposed')(race1)
+await flush(); await tick(); await new Promise(resolve => setTimeout(resolve, 20))
+assert.deepEqual(records.filter(e => e.session_id === 'dsh:race1').map(e => e.event),
+  ['session_start','working','session_end'])
+handlers.get('session/event')(race1, {type:'approval/decided', data:{id:'r1', outcome:'allowed-once'}})
+await new Promise(resolve => setTimeout(resolve, 20))
+assert.deepEqual(records.filter(e => e.session_id === 'dsh:race1').map(e => e.event),
+  ['session_start','working','session_end'])
+const race2 = {header:{id:'race2', cwd:'/tmp/race'}}
+handlers.get('session/created')(race2)
+handlers.get('session/event')(race2, {type:'approval/asked', data:{id:'r2', toolName:'edit'}})
+handlers.get('session/disposed')(race2)
+await tick(); await new Promise(resolve => setTimeout(resolve, 20))
+assert.equal(records.some(e => e.session_id === 'dsh:race2'), false)
+const race3 = {header:{id:'race3', cwd:'/tmp/race'}}
+handlers.get('session/created')(race3)
+const raceQuestion = new Promise(resolve => { answer = resolve })
+const race3Request = {agent:{session:race3}, questions:[{intent:{kind:'approval'}, question:'SECRET'}]}
+handlers.get('user-questions/request')(race3Request, () => raceQuestion)
+handlers.get('session/disposed')(race3)
+await tick()
+answer({answers:[]}); await raceQuestion
+await new Promise(resolve => setTimeout(resolve, 20))
+assert.equal(records.some(e => e.session_id === 'dsh:race3'), false)
+// Late activity after an interrupted/session_end must not create a fresh card for the ended id.
+const ended = {header:{id:'ended', cwd:'/tmp/race'}}
+handlers.get('session/created')(ended)
+const endedEmit = (type, data) => handlers.get('session/event')(ended, {type, data})
+endedEmit('turn/start', {turn:1})
+endedEmit('turn/end', {reason:{kind:'interrupted'}})
+endedEmit('tool/result', {message:{toolCallId:'late'}})
+endedEmit('step/start')
+endedEmit('approval/decided', {id:'late', outcome:'cancelled'})
+await new Promise(resolve => setTimeout(resolve, 20))
+await flush()
+assert.deepEqual(records.filter(e => e.session_id === 'dsh:ended').map(e => e.event),
+  ['session_start','working','session_end'])
+// A late child session/created or child activity after the root session_end must
+// not delete the disposed tombstone or restart the parent turn.
+const endedRoot = {header:{id:'root-ended', cwd:'/tmp/race'}}
+handlers.get('session/created')(endedRoot)
+const endedRootEmit = (type, data) => handlers.get('session/event')(endedRoot, {type, data})
+endedRootEmit('turn/start', {turn:1})
+endedRootEmit('turn/end', {reason:{kind:'interrupted'}})
+await flush()
+assert.deepEqual(records.filter(e => e.session_id === 'dsh:root-ended').map(e => e.event),
+  ['session_start','working','session_end'])
+const endedBefore = records.length
+const lateChild = {header:{id:'late-child', cwd:'/tmp/race', parentSession:'root-ended', origin:'subagent'}}
+handlers.get('session/created')(lateChild)
+handlers.get('session/event')(lateChild, {type:'turn/start', data:{turn:1}})
+handlers.get('session/event')(lateChild, {type:'tool/result', data:{message:{toolCallId:'late'}}})
+handlers.get('session/event')(lateChild, {type:'tool/call', data:{name:'bash'}})
+handlers.get('agent/inbox/claimed')({agent:{session:lateChild}, message:{id:'m-late'}, turn:1})
+await new Promise(resolve => setTimeout(resolve, 20))
+await flush()
+assert.equal(records.slice(endedBefore).some(e => e.session_id === 'dsh:root-ended'), false,
+  'late child after root session_end must not restart parent')
+assert.deepEqual(records.filter(e => e.session_id === 'dsh:root-ended').map(e => e.event),
+  ['session_start','working','session_end'])
+// An explicit root turn/start still reopens the same session id.
+endedRootEmit('turn/start', {turn:2})
+await flush()
+assert.equal(latest('root-ended').event, 'working')
+endedRootEmit('turn/end', {reason:{kind:'completed'}})
+await flush()
+assert.equal(latest('root-ended').event, 'done')
 dispose()
 process.env.__CFBundleIdentifier = 'com.deepseek.dsh'
 const stop = apply(ctx)
