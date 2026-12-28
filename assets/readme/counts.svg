@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="248" viewBox="0 0 1200 248" role="img" aria-labelledby="title desc">
+  <title id="title">三个数字怎么看</title>
+  <desc id="desc">示例中有四个任务正在运行，一个待处理，三个已完成未读。出错的任务也计入中间一栏。</desc>
+  <defs>
+    <radialGradient id="graphite" cx=".5" cy="0" r=".81">
+      <stop stop-color="#2b4058"/><stop offset=".75" stop-color="#111b29"/><stop offset="1" stop-color="#0c121d"/>
+    </radialGradient>
+  </defs>
+  <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif" font-weight="600">
+    <rect width="1200" height="248" rx="28" fill="url(#graphite)"/>
+    <g id="island" font-size="62" fill="#fff">
+      <rect x="336" y="24" width="528" height="106" rx="50" fill="#000" stroke="#405068" stroke-width="2"/>
+      <path d="M393 57Q393 52 398 55L430 74Q435 77 430 80L398 99Q393 102 393 97Z" fill="#59b8ff"/>
+      <text x="449" y="99">4</text>
+      <g fill="#ffc24a">
+        <rect x="554" y="56" width="14" height="42" rx="4"/>
+        <rect x="577" y="56" width="14" height="42" rx="4"/>
+      </g>
+      <text x="610" y="99">1</text>
+      <path d="M713 78l15 16 27-36" fill="none" stroke="#57e09e" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="771" y="99">3</text>
+    </g>
+    <g fill="none" stroke-width="3" stroke-linecap="round">
+      <path d="M406 129v6q0 17-17 17H236q-16 0-16 16v6" stroke="#59b8ff"/>
+      <path d="M600 129v45" stroke="#ffc24a"/>
+      <path d="M794 129v6q0 17 17 17h153q16 0 16 16v6" stroke="#57e09e"/>
+    </g>
+    <g font-size="38" text-anchor="middle">
+      <circle cx="406" cy="129" r="6" fill="#59b8ff"/>
+      <text x="220" y="220" fill="#79caff">运行中</text>
+      <circle cx="600" cy="129" r="6" fill="#ffc24a"/>
+      <text x="600" y="220" fill="#ffcf72">待处理或出错</text>
+      <circle cx="794" cy="129" r="6" fill="#57e09e"/>
+      <text x="980" y="220" fill="#77edb3">已完成未读</text>
+    </g>
+  </g>
+</svg>

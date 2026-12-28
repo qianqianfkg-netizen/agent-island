@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="288" viewBox="0 0 1200 288" role="img" aria-labelledby="title desc">
+  <title id="title">把 ZIP 和提示词一起发给助手</title>
+  <desc id="desc">拖入 Agent Island 主应用压缩包，粘贴安装提示词，再点击发送。</desc>
+  <defs>
+    <clipPath id="canvas"><rect width="1200" height="288" rx="28"/></clipPath>
+    <radialGradient id="sky" cx=".04" cy=".1" r=".85">
+      <stop stop-color="#315c96"/><stop offset=".6" stop-color="#18283e"/><stop offset="1" stop-color="#101722"/>
+    </radialGradient>
+    <linearGradient id="sea" x2=".8" y2=".1">
+      <stop stop-color="#73deda"/><stop offset=".42" stop-color="#3a89d8"/><stop offset="1" stop-color="#152339"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".3" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#cedcf1"/>
+    </linearGradient>
+    <linearGradient id="field" x2=".6" y2="1">
+      <stop stop-color="#354456"/><stop offset="1" stop-color="#1b222f"/>
+    </linearGradient>
+    <linearGradient id="key" x2="0" y2="1">
+      <stop stop-color="#6fcaff"/><stop offset="1" stop-color="#2681fc"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#canvas)" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif">
+    <rect width="1200" height="288" fill="url(#sky)"/>
+    <path d="M0 103C162 107 196 342 622 244L660 288H0Z" fill="url(#sea)"/>
+    <path d="M0 174C143 132 258 343 581 267L617 288H0Z" fill="#14376a" opacity=".78"/>
+    <path d="M0 217C114 173 209 277 319 288H0Z" fill="#0e2140"/>
+
+    <g id="archive" transform="translate(90 52) rotate(-10 72 90)">
+      <path d="M18 8H98L144 54V169Q144 188 125 188H18Q0 188 0 169V27Q0 8 18 8" fill="#061329" opacity=".28"/>
+      <path d="M18 0H98L144 46V161Q144 180 125 180H18Q0 180 0 161V19Q0 0 18 0" fill="url(#paper)" stroke="white" stroke-width="2"/>
+      <path d="M98 0V32Q98 46 112 46H144" fill="#aec2dd"/>
+      <path d="M60 0V74H85V0" fill="#52667e"/>
+      <path d="M60 5h14m-3 9h14m-25 9h14m-3 9h14m-25 9h14m-3 9h14m-25 9h14" stroke="#e5eefa" stroke-width="6"/>
+      <rect x="54" y="68" width="37" height="39" rx="10" fill="#263b54" stroke="#92a8c3" stroke-width="4"/>
+      <rect x="63" y="87" width="19" height="10" rx="4" fill="#d7e4f4"/>
+      <text x="72" y="157" text-anchor="middle" fill="#263b54" font-size="43" font-weight="750" letter-spacing="2">ZIP</text>
+    </g>
+    <path d="M264 141Q342 61 437 107" fill="none" stroke="#acdfff" stroke-width="5" stroke-dasharray="4 15" stroke-linecap="round"/>
+    <path d="M423 86l23 24-33 7" fill="none" stroke="#acdfff" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
+
+    <g id="message" transform="translate(482 42)">
+      <rect width="660" height="204" rx="36" fill="url(#field)" stroke="#617288" stroke-width="2"/>
+      <rect x="30" y="26" width="460" height="68" rx="18" fill="#131d2c"/>
+      <path d="M57 40h22l12 12v28H57Z" fill="#deecff"/>
+      <path d="M77 40v14h14" fill="#83b5e6"/>
+      <path d="M70 40v21" stroke="#34527b" stroke-width="6" stroke-dasharray="3 2"/>
+      <text x="110" y="71" font-size="32" font-weight="550" fill="#f7f9ff">Agent-Island-…zip</text>
+      <path d="M439 52l16 16m0-16-16 16" stroke="#aabbcf" stroke-linecap="round" stroke-width="3"/>
+      <text x="34" y="159" font-weight="500" font-size="36" fill="#f7f9ff">请用我发来的 ZIP 安装…</text>
+      <circle cx="592" cy="142" r="36" fill="url(#key)"/>
+      <path d="M592 160v-37m-16 16 16-16 16 16" fill="none" stroke="white" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M608 157v48l12-12 10 21 10-5-10-20h17Z" stroke="white" stroke-width="3.5" stroke-linejoin="round" fill="#0b1119"/>
+    </g>
+  </g>
+</svg>

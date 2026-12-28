@@ -17,7 +17,7 @@
   <a href="assets/readme/hero.png">静态预览</a>
 </p>
 
-三个数字从左到右表示 **运行中、待处理或出错、已完成未读**。比如上图的[三条模拟任务](assets/readme/source/open.png)中，Codex 在跑测试，DeepSeek Harness 在等你审批，Claude Code 已经完成。点开需要处理的那一行，回到原应用就能继续。
+上图的[三条模拟任务](assets/readme/source/open.png)里，Codex 在跑测试，Claude Code 已经完成，DeepSeek Harness 在等你审批。点击排在最前面的待处理任务，就能切回原应用。
 
 ## 快速开始
 
@@ -25,32 +25,37 @@
 
 ### 1. 安装应用
 
-在[发布页](https://github.com/qianqianfkg-netizen/agent-island/releases)下载主应用 `Agent-Island-<版本>-<架构>.zip`。Apple 芯片选 `arm64`，Intel 芯片选 `x86_64`。如果没有适合你的安装包，展开下方的「从源码安装」。
+在[发布页](https://github.com/qianqianfkg-netizen/agent-island/releases)下载以 `Agent-Island-` 开头的主应用 ZIP。Apple 芯片选 `arm64.zip`，Intel 芯片选 `x86_64.zip`。如果没有适合你的安装包，展开下方的「从源码安装」。
 
 **使用 WorkBuddy、豆包工作或 DeepSeek Harness（DSH）时，还要单独下载对应的[插件 ZIP](#独立插件)。** 其他 8 款 Agent 只需主应用。
 
-#### 方式一：直接丢给 AI 助手安装（推荐）
+#### 把安装包发给 AI 助手（推荐）
 
-如果你电脑上有能操作本机文件的 AI 助手（如 Claude Code、Codex、Cursor、Antigravity、DSH、Pi 等），下载 ZIP 后**不用自己解压或拖拽**，直接把下面这段话连同 ZIP 文件路径发给它即可：
+把**主应用 ZIP** 拖进能操作这台 Mac 的 AI 助手对话框，粘贴下面这段话，一起发送。**不用解压，也不用填路径。**
+
+<p align="center">
+  <img src="assets/readme/send-zip.svg" width="100%" alt="发送示意：把主应用 ZIP 拖到 AI 助手的输入框，附上下面的安装提示词一起发送">
+</p>
 
 ```text
-请帮我安装 Agent Island。ZIP 路径：<这里填下载好的 zip 路径>。
-请先解压并阅读包里的 INSTALL.md，严格按里面的步骤安装到 /Applications/Agent Island.app，
-启动后检查真实进程路径。如果系统拦截，帮我打开“系统设置 → 隐私与安全性 → 安全性”；
-如果出现 AppTranslocation 临时隔离且系统设置里没有“仍要打开”，先问我确认后再清除隔离属性并重启验证。
+请用我发来的 ZIP 安装 Agent Island。
+解压后按 INSTALL.md 校验、安装并启动。
+请确认应用从安装目录运行。
+若系统拦截，请引导我在设置里放行。
+清除隔离属性或修改 Agent 配置前，
+请先说明原因，等我确认。
 ```
 
-AI 助手会完成解压、校验、复制和真实运行状态检查；你只需按提示在系统设置里点一次 **「仍要打开」**，或在确认来源可信后同意清除下载隔离属性。
+安装包仅做了临时签名，未经 Apple 公证。首次打开若被系统拦截，请先确认下载来源可信，再按提示操作。
 
-#### 方式二：手动安装
-
-适合喜欢自己动手的同学：
+<details>
+<summary><strong>手动安装</strong>（用访达安装，或处理系统拦截）</summary>
 
 1. 解压主应用 ZIP，**用访达（Finder）**把 `Agent Island.app` 拖进 `/Applications`（若无写权限再拖进 `~/Applications`）。
 2. 从“应用程序”打开 `Agent Island.app`。若 macOS 提示未公证被拦截，确认下载来源可信后，打开 **苹果菜单 → 系统设置 → 隐私与安全性 → 滚动到底部“安全性”区域**，找到 Agent Island 并点 **「仍要打开」** 输入密码确认。
 3. 若已放进 `/Applications` 仍弹出临时隔离（`AppTranslocation`）提示，说明下载隔离属性 `com.apple.quarantine` 未清除；确认来源可信后，可在终端运行 `xattr -dr com.apple.quarantine "/Applications/Agent Island.app"`，用 `xattr -p com.apple.quarantine "/Applications/Agent Island.app"` 确认返回 `No such xattr` 后重新打开。
 
-> 安装包仅做了临时签名，未经 Apple 公证。不想手动操作也可以直接把 ZIP 丢给 AI 助手，它会按包内 `INSTALL.md` 完成检查与处理。
+</details>
 
 <details>
 <summary><strong>从源码安装</strong>（需要 Xcode Command Line Tools 和 Swift 5.9+）</summary>
@@ -71,7 +76,11 @@ cd agent-island
 
 ### 2. 接入一个 Agent
 
-点击菜单栏的**胶囊图标 → 管理 Agent**，选择你正在使用的 Agent。
+点击菜单栏的**胶囊图标 → 管理 Agent**，选择你正在使用的 Agent。下图以 Codex 为例。
+
+<p align="center">
+  <img src="assets/readme/connect.svg" width="100%" alt="菜单示意：点击胶囊图标，依次选择管理 Agent、Codex、一键接入…">
+</p>
 
 - 看到「一键接入…」时，点击并核对配置路径和备份说明后确认。**Codex** 还需[允许 Hooks](#一键接入)。
 - 看到「独立插件」时，点「查看独立插件安装说明…」，按[对应步骤](#独立插件)在该 Agent 的客户端里安装并启用插件。
@@ -107,6 +116,12 @@ Agent Island 支持 11 款 Agent，其中 8 款可从菜单直接接入，3 款�
 DSH 插件直接连接本机应用，支持审批提醒。豆包工作没有审批或独立错误事件。三个独立包已通过隔离测试，客户端实际加载和 WorkBuddy 审批提醒仍待实机验证。详见[验证记录](docs/validation.md)。
 
 ## 日常使用
+
+状态岛上的三个数字，从左到右分别是**运行中、待处理或出错、已完成未读**的任务数。把鼠标移到岛上，就能看到[具体是哪些任务](docs/assets/detail.png)。
+
+<p align="center">
+  <img src="assets/readme/counts.svg" width="100%" alt="状态岛读数示例：4 个任务运行中，1 个待处理，3 个已完成未读">
+</p>
 
 - **找出需要处理的任务。** 待处理和出错的会话排在前面。有错误时，中间的黄色暂停符号会变成红色感叹号。任务完成或出错后，计时停止，保留本轮耗时。
 - **切回工作现场。** 点击卡片通常会激活对应应用。普通终端只能切回应用，WezTerm 和 tmux 会尝试定位到原分屏。点行尾的 × 只会移除卡片，任务继续执行。
